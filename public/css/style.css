@@ -841,8 +841,7 @@ a:hover, a:focus {
 .table-responsive {
   width: 100%;
   max-width: 100%;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
+  overflow-x: hidden;
   border: 1px solid #333333;
   border-radius: 3px;
   margin: 15px 0;
@@ -851,6 +850,8 @@ a:hover, a:focus {
 
 .detail-table {
   width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   margin: 0;
   font-size: 15px;
@@ -862,6 +863,8 @@ a:hover, a:focus {
   padding: 10px 14px;
   text-align: left;
   font-size: 15px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .detail-table th {
@@ -1180,9 +1183,10 @@ a:hover, a:focus {
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
+    transform: translateY(-6px);
     background: #0f172a;
-    transition: max-height 0.18s ease-out, opacity 0.15s ease, visibility 0.18s ease;
-    will-change: max-height, opacity;
+    transition: transform 0.1s ease-out, opacity 0.1s ease-out, visibility 0.1s ease-out;
+    will-change: transform, opacity;
     border-top: 1px solid #1e293b;
     box-shadow: 0 12px 25px rgba(0, 0, 0, 0.55);
     margin: 0;
@@ -1197,6 +1201,7 @@ a:hover, a:focus {
     opacity: 1;
     visibility: visible;
     pointer-events: auto;
+    transform: translateY(0);
   }
 
   /* Dedicated Search-Only mode when mobile Search icon is clicked (does not open side menu links) */
@@ -1535,8 +1540,51 @@ a:hover, a:focus {
   }
 
   .content-grid-3 {
-    grid-template-columns: 1fr;
-    gap: 16px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 12px 0 18px 0;
+  }
+
+  .content-grid-3 .sarkari-box {
+    min-width: 0;
+    max-width: 100%;
+    border-width: 1.5px;
+  }
+
+  .content-grid-3 .sarkari-box-header {
+    font-size: 13.5px;
+    padding: 7px 6px;
+    line-height: 1.25;
+  }
+
+  .content-grid-3 .sarkari-box-list {
+    padding: 6px 8px;
+  }
+
+  .content-grid-3 .sarkari-box-list li,
+  .content-grid-3 .sarkari-box-list li:hover {
+    padding: 6px 2px;
+    font-size: 12px;
+    line-height: 1.35;
+    gap: 4px;
+  }
+
+  .content-grid-3 .sarkari-box-list li > div {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .content-grid-3 .sarkari-box-list a {
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  .content-grid-3 .sarkari-box-footer {
+    padding: 6px 8px;
+  }
+
+  .content-grid-3 .sarkari-box-footer a {
+    font-size: 11.5px;
   }
 
   .sarkari-box-list li {
@@ -1757,7 +1805,7 @@ a:hover, a:focus {
     font-size: 12px !important;
     line-height: 1.35;
     word-break: break-word !important;
-    overflow-wrap: break-word !important;
+    overflow-wrap: anywhere !important;
     box-sizing: border-box !important;
   }
 
@@ -1776,12 +1824,12 @@ a:hover, a:focus {
     line-height: 1.25 !important;
     text-align: center !important;
     word-break: break-word !important;
-    overflow-wrap: break-word !important;
+    overflow-wrap: anywhere !important;
   }
 
   .detail-table.table-wide th:first-child,
   .detail-table.table-wide td:first-child {
-    width: 34% !important;
+    width: 28% !important;
     text-align: left !important;
     padding-left: 4px !important;
     font-size: 11.5px !important;
@@ -1790,7 +1838,7 @@ a:hover, a:focus {
 
   .detail-table.table-wide th:not(:first-child),
   .detail-table.table-wide td:not(:first-child) {
-    width: 11% !important;
+    width: auto !important;
   }
 
   /* Links Table - Fits 100% Width on Mobile with ZERO Horizontal Scroll */
@@ -2366,6 +2414,10 @@ html {
    ========================================================================== */
 .gez-blog-page-main {
   padding: 14px 0 36px;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+  box-sizing: border-box;
 }
 
 .gez-blog-main-container {
@@ -2373,16 +2425,21 @@ html {
   border: 1px solid #e2e8f0;
   border-radius: 12px;
   width: min(96%, 1160px);
+  max-width: 100%;
   margin: 10px auto 24px;
   padding: 26px 24px;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
   box-sizing: border-box;
+  overflow-x: clip;
 }
 
 .gez-blog-layout {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 28px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 @media only screen and (min-width: 960px) {
@@ -2393,11 +2450,15 @@ html {
 
 .gez-blog-content-area {
   min-width: 0;
+  max-width: 100%;
 }
 
 .gez-article-wrap {
   background: #ffffff;
-  overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+  box-sizing: border-box;
 }
 
 .gez-article-header {
@@ -2435,6 +2496,8 @@ html {
   color: #111111;
   margin: 0 0 12px 0;
   line-height: 1.3;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .gez-article-meta {
@@ -2495,7 +2558,35 @@ html {
   color: #334155;
   line-height: 1.75;
   margin-bottom: 24px;
+  max-width: 100%;
+  overflow-x: hidden;
   word-wrap: break-word;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.gez-article-content *,
+.gez-article-body * {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.gez-article-content img,
+.gez-article-content video,
+.gez-article-content iframe,
+.gez-article-content embed,
+.gez-article-content object,
+.gez-article-content svg {
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+.gez-article-content pre,
+.gez-article-content code {
+  max-width: 100% !important;
+  white-space: pre-wrap !important;
+  word-break: break-word !important;
+  overflow-wrap: anywhere !important;
 }
 
 .gez-article-content p {
@@ -2521,12 +2612,20 @@ html {
 }
 
 .gez-article-content table {
-  width: 100%;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  table-layout: fixed !important;
+  display: table !important;
   border-collapse: collapse;
   margin: 18px 0;
   border: 1px solid #93c5fd;
-  display: block;
-  overflow-x: auto;
+}
+
+.gez-article-content col,
+.gez-article-content colgroup {
+  width: auto !important;
+  min-width: 0 !important;
 }
 
 .gez-article-content th {
@@ -2537,6 +2636,10 @@ html {
   font-weight: 700;
   font-size: 13.5px;
   text-align: left;
+  white-space: normal !important;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0 !important;
 }
 
 .gez-article-content td {
@@ -2544,6 +2647,10 @@ html {
   border: 1px solid #93c5fd;
   color: #334155;
   font-size: 13.5px;
+  white-space: normal !important;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0 !important;
 }
 
 .gez-article-content tbody tr:nth-child(even) {
@@ -2663,6 +2770,8 @@ html {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 @media only screen and (min-width: 960px) {
@@ -2674,20 +2783,26 @@ html {
 }
 
 .gez-widget {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: #fff5f7;
+  border: 1px solid #fecdd3;
   border-radius: 8px;
   padding: 16px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  box-shadow: 0 2px 6px rgba(171, 24, 61, 0.06);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .gez-widget-title {
   font-size: 15px;
   font-weight: 800;
-  color: #0f172a;
-  margin: 0 0 12px 0;
-  padding-bottom: 8px;
-  border-bottom: 2px solid #f1f5f9;
+  color: #ffffff;
+  background-color: var(--primary-red);
+  margin: -16px -16px 14px -16px;
+  padding: 10px 16px;
+  border-bottom: 2px solid #8f0d2e;
+  letter-spacing: 0.2px;
 }
 
 .gez-sidebar-search-form {
@@ -2736,7 +2851,7 @@ html {
 
 .gez-sidebar-post-item {
   padding-bottom: 10px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid #ffe4e6;
 }
 
 .gez-sidebar-post-item:last-child {
@@ -2791,7 +2906,7 @@ html {
   align-items: center;
   justify-content: space-between;
   padding: 7px 0;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid #ffe4e6;
 }
 
 .gez-sidebar-cat-item:last-child {
@@ -2819,8 +2934,18 @@ html {
   border-radius: 9999px;
 }
 
+@media only screen and (max-width: 768px) {
+  .gez-article-content th,
+  .gez-article-content td {
+    padding: 6px 5px !important;
+    font-size: 11.5px !important;
+    line-height: 1.35 !important;
+  }
+}
+
 @media only screen and (max-width: 640px) {
   .gez-blog-main-container {
+    width: 100%;
     padding: 16px 12px;
     margin: 8px auto 16px;
     border-radius: 8px;

@@ -76,17 +76,11 @@ router.get('/login', async (req, res) => {
     }
   }
 
-  // Get active authors list for demo/quick login assistance if desired
-  let sampleAuthors = [];
-  try {
-    sampleAuthors = await d1.prepare('SELECT name, slug, email, role FROM authors WHERE is_active = 1 LIMIT 4').all();
-  } catch(e) {}
-
   res.render('author/login', {
     title: 'Author Login - Editorial & Contributor Desk | Govt Exam Zone',
     error: null,
     returnUrl: req.query.returnUrl || '/author-portal',
-    sampleAuthors: sampleAuthors || []
+    sampleAuthors: []
   });
 });
 

@@ -25039,40 +25039,101 @@ var require_dist5 = __commonJS({
 // src/config/env.js
 var require_env = __commonJS({
   "src/config/env.js"(exports, module) {
+    var crypto6 = __require("node:crypto");
     var dotenv = require_dist5();
-    var path = __require("node:path");
     try {
       dotenv.config();
     } catch (e) {
     }
-    var cfEnv = globalThis.__CF_ENV__ || {};
+    var ephemeralSessionSecret = "";
+    function getEphemeralSessionSecret() {
+      if (!ephemeralSessionSecret) {
+        ephemeralSessionSecret = crypto6.randomBytes(32).toString("hex");
+      }
+      return ephemeralSessionSecret;
+    }
+    function getEnv(key, fallback = "") {
+      const cfEnv = globalThis.__CF_ENV__ || {};
+      for (const source of [cfEnv, process.env]) {
+        const val2 = source?.[key];
+        if (val2 !== void 0 && val2 !== null) {
+          const str = String(val2).trim();
+          if (str) return str;
+        }
+      }
+      return fallback;
+    }
     var config = {
       server: {
-        port: parseInt(process.env.PORT || cfEnv.PORT || "3000", 10),
-        nodeEnv: process.env.NODE_ENV || cfEnv.NODE_ENV || "development",
-        sessionSecret: process.env.SESSION_SECRET || cfEnv.SESSION_SECRET || "govtexamzone_secret_key_cloudflare_d1_r2"
+        get port() {
+          return parseInt(getEnv("PORT", "3000"), 10);
+        },
+        get nodeEnv() {
+          return getEnv("NODE_ENV", "development");
+        },
+        get sessionSecret() {
+          const explicit = getEnv("SESSION_SECRET", "");
+          if (explicit) return explicit;
+          const adminPass = getEnv("ADMIN_PASSWORD", "");
+          if (adminPass) {
+            const adminId = (getEnv("ADMIN_USERNAME", "") || getEnv("ADMIN_EMAIL", "")).toLowerCase();
+            const siteUrl = getEnv("PUBLIC_SITE_URL", "https://govtexamzone.com").replace(/\/+$/, "");
+            return crypto6.createHmac("sha256", adminPass).update(`gez-session:${adminId}:${siteUrl}`).digest("hex");
+          }
+          return getEphemeralSessionSecret();
+        },
+        get hasSessionSecret() {
+          return Boolean(getEnv("SESSION_SECRET", "") || getEnv("ADMIN_PASSWORD", ""));
+        }
       },
       admin: {
-        username: process.env.ADMIN_USERNAME || cfEnv.ADMIN_USERNAME || "admin",
-        password: process.env.ADMIN_PASSWORD || cfEnv.ADMIN_PASSWORD || "govtexamzone@2026",
-        subdomain: (process.env.ADMIN_SUBDOMAIN || cfEnv.ADMIN_SUBDOMAIN || "setup.govtexamzone.com").trim().toLowerCase(),
-        publicSiteUrl: (process.env.PUBLIC_SITE_URL || cfEnv.PUBLIC_SITE_URL || "https://govtexamzone.com").trim().replace(/\/+$/, "")
+        get username() {
+          return getEnv("ADMIN_USERNAME", "") || getEnv("ADMIN_EMAIL", "");
+        },
+        get email() {
+          return getEnv("ADMIN_EMAIL", "");
+        },
+        get password() {
+          return getEnv("ADMIN_PASSWORD", "");
+        },
+        get subdomain() {
+          return getEnv("ADMIN_SUBDOMAIN", "setup.govtexamzone.com").toLowerCase();
+        },
+        get publicSiteUrl() {
+          return getEnv("PUBLIC_SITE_URL", "https://govtexamzone.com").replace(/\/+$/, "");
+        }
       },
       cloudflare: {
         d1: {
-          accountId: process.env.CF_ACCOUNT_ID || "",
-          databaseId: process.env.CF_D1_DATABASE_ID || "",
-          apiToken: process.env.CF_API_TOKEN || "",
+          get accountId() {
+            return getEnv("CF_ACCOUNT_ID", "");
+          },
+          get databaseId() {
+            return getEnv("CF_D1_DATABASE_ID", "");
+          },
+          get apiToken() {
+            return getEnv("CF_API_TOKEN", "");
+          },
           get isConfigured() {
             return Boolean(this.accountId && this.databaseId && this.apiToken);
           }
         },
         r2: {
-          accountId: process.env.R2_ACCOUNT_ID || "",
-          accessKeyId: process.env.R2_ACCESS_KEY_ID || "",
-          secretAccessKey: process.env.R2_SECRET_ACCESS_KEY || "",
-          bucketName: process.env.R2_BUCKET_NAME || "govtexamzone-files",
-          publicUrl: (process.env.R2_PUBLIC_URL || "").replace(/\/+$/, ""),
+          get accountId() {
+            return getEnv("R2_ACCOUNT_ID", "");
+          },
+          get accessKeyId() {
+            return getEnv("R2_ACCESS_KEY_ID", "");
+          },
+          get secretAccessKey() {
+            return getEnv("R2_SECRET_ACCESS_KEY", "");
+          },
+          get bucketName() {
+            return getEnv("R2_BUCKET_NAME", "govtexamzone-files");
+          },
+          get publicUrl() {
+            return getEnv("R2_PUBLIC_URL", "").replace(/\/+$/, "");
+          },
           get isConfigured() {
             return Boolean(this.accountId && this.accessKeyId && this.secretAccessKey && this.bucketName);
           }
@@ -27241,7 +27302,7 @@ var require_authorAuth = __commonJS({
       return hashPassword(inputPassword) === storedHash;
     }
     function generateAuthorToken(author) {
-      const secret = config.server.sessionSecret || "govtexamzone_secret_key_cloudflare_d1_r2";
+      const secret = config.server.sessionSecret;
       const data = `${author.id}:${author.slug}`;
       const sig = crypto6.createHmac("sha256", secret).update(data).digest("hex");
       return `${author.id}.${sig}`;
@@ -27254,7 +27315,7 @@ var require_authorAuth = __commonJS({
       try {
         const author = await d1.prepare("SELECT * FROM authors WHERE id = ? AND is_active = 1").bind(authorId).first();
         if (!author) return null;
-        const secret = config.server.sessionSecret || "govtexamzone_secret_key_cloudflare_d1_r2";
+        const secret = config.server.sessionSecret;
         const expectedSig = crypto6.createHmac("sha256", secret).update(`${author.id}:${author.slug}`).digest("hex");
         if (sig === expectedSig) {
           return author;
@@ -27367,8 +27428,12 @@ var require_seed = __commonJS({
             }
           ];
           for (const a of initialAuthors) {
+            const crypto6 = __require("node:crypto");
             const { hashPassword } = require_authorAuth();
-            const defaultPassword = a.slug === "mangal" || a.slug === "editorial-team" ? "editor@2026" : "author@2026";
+            const cfEnv = globalThis.__CF_ENV__ || {};
+            const isEditor = a.slug === "mangal" || a.slug === "editorial-team";
+            const envPass = isEditor ? process.env.EDITOR_DEFAULT_PASSWORD || cfEnv.EDITOR_DEFAULT_PASSWORD || "" : process.env.AUTHOR_DEFAULT_PASSWORD || cfEnv.AUTHOR_DEFAULT_PASSWORD || "";
+            const defaultPassword = envPass.trim() || crypto6.randomBytes(16).toString("hex");
             const passwordHash = hashPassword(defaultPassword);
             await d1.prepare(`
           INSERT INTO authors (name, slug, role, email, password_hash, bio, qualification, experience, avatar_url, telegram_url, is_active)
@@ -27378,15 +27443,19 @@ var require_seed = __commonJS({
           console.log("\u2705 Authors seeded successfully.");
         }
         try {
+          const crypto6 = __require("node:crypto");
           const { hashPassword } = require_authorAuth();
+          const cfEnv = globalThis.__CF_ENV__ || {};
           const authorsWithoutPass = await d1.prepare("SELECT id, slug, email FROM authors WHERE password_hash IS NULL OR password_hash = ''").all();
           if (authorsWithoutPass && authorsWithoutPass.length > 0) {
             for (const a of authorsWithoutPass) {
-              const defPass = a.slug === "mangal" || a.slug === "editorial-team" || a.email === "editor@govtexamzone.com" ? "editor@2026" : "author@2026";
+              const isEditor = a.slug === "mangal" || a.slug === "editorial-team" || a.email === "editor@govtexamzone.com";
+              const envPass = isEditor ? process.env.EDITOR_DEFAULT_PASSWORD || cfEnv.EDITOR_DEFAULT_PASSWORD || "" : process.env.AUTHOR_DEFAULT_PASSWORD || cfEnv.AUTHOR_DEFAULT_PASSWORD || "";
+              const defPass = envPass.trim() || crypto6.randomBytes(16).toString("hex");
               const pHash = hashPassword(defPass);
               await d1.prepare("UPDATE authors SET password_hash = ? WHERE id = ?").bind(pHash, a.id).run();
             }
-            console.log("\u2705 Set default passwords for authors.");
+            console.log("\u2705 Initialized password hashes for authors.");
           }
         } catch (passErr) {
           console.warn("Password backfill note:", passErr.message);
@@ -28550,28 +28619,28 @@ var require_d1Client = __commonJS({
               await nativeD1.prepare("ALTER TABLE posts ADD COLUMN thumbnail TEXT").run();
             } catch (colErr) {
             }
-          }
-          try {
-            await nativeD1.prepare(`
-          INSERT OR IGNORE INTO post_categories (post_id, category, display_title, bumped_at)
-          SELECT id, category, title, COALESCE(created_at, CURRENT_TIMESTAMP)
-          FROM posts WHERE category IS NOT NULL AND category != ''
-        `).run();
-          } catch (pcErr) {
-          }
-          try {
-            const skipSeedRow = await nativeD1.prepare("SELECT value FROM settings WHERE key = 'skip_auto_seed'").first().catch(() => null);
-            if (!skipSeedRow || skipSeedRow.value !== "1") {
-              const countRow = await nativeD1.prepare("SELECT COUNT(*) as count FROM marquees").first();
-              if (!countRow || countRow.count === 0) {
-                console.log("\u{1F331} Seeding initial Cloudflare D1 database records...");
-                const seedDatabase = require_seed();
-                await seedDatabase();
-                console.log("\u{1F389} Cloudflare D1 initial seeding complete!");
-              }
+            try {
+              await nativeD1.prepare(`
+            INSERT OR IGNORE INTO post_categories (post_id, category, display_title, bumped_at)
+            SELECT id, category, title, COALESCE(created_at, CURRENT_TIMESTAMP)
+            FROM posts WHERE category IS NOT NULL AND category != ''
+          `).run();
+            } catch (pcErr) {
             }
-          } catch (seedCheckErr) {
-            console.warn("D1 auto-seed notice:", seedCheckErr.message);
+            try {
+              const skipSeedRow = await nativeD1.prepare("SELECT value FROM settings WHERE key = 'skip_auto_seed'").first().catch(() => null);
+              if (!skipSeedRow || skipSeedRow.value !== "1") {
+                const countRow = await nativeD1.prepare("SELECT COUNT(*) as count FROM marquees").first();
+                if (!countRow || countRow.count === 0) {
+                  console.log("\u{1F331} Seeding initial Cloudflare D1 database records...");
+                  const seedDatabase = require_seed();
+                  await seedDatabase();
+                  console.log("\u{1F389} Cloudflare D1 initial seeding complete!");
+                }
+              }
+            } catch (seedCheckErr) {
+              console.warn("D1 auto-seed notice:", seedCheckErr.message);
+            }
           }
         } catch (err) {
           console.warn("\u26A0\uFE0F Warning during native D1 schema check:", err.message);
@@ -28897,27 +28966,35 @@ var require_auth = __commonJS({
     var crypto6 = __require("node:crypto");
     var config = require_env();
     var { getAdminUrl, isHttpsRequest } = require_adminHost();
-    function getAllValidTokens() {
-      const secret = config.server.sessionSecret;
-      const validUsers = [
-        (config.admin.username || "admin").toLowerCase(),
-        "admin",
-        "govtexamzone",
-        "govtexamzoneadmin",
-        "govtexamzoneofficial",
-        "admin@govtexamzone.com"
-      ];
-      return validUsers.map((u) => crypto6.createHmac("sha256", secret).update(u).digest("hex"));
+    function getConfiguredAdminCredentials() {
+      const username = (config.admin.username || "").trim().toLowerCase();
+      const password = config.admin.password || "";
+      return { username, password };
     }
     function getExpectedToken() {
+      const { username, password } = getConfiguredAdminCredentials();
+      if (!username || !password) return "";
       const secret = config.server.sessionSecret;
-      const username = (config.admin.username || "admin").toLowerCase();
-      return crypto6.createHmac("sha256", secret).update(username).digest("hex");
+      const passDigest = crypto6.createHash("sha256").update(password).digest("hex");
+      return crypto6.createHmac("sha256", secret).update(`${username}:${passDigest}`).digest("hex");
+    }
+    function isValidAdminToken(token) {
+      if (!token || typeof token !== "string") return false;
+      const expected = getExpectedToken();
+      if (!expected || token.length !== expected.length) return false;
+      try {
+        return crypto6.timingSafeEqual(Buffer.from(token), Buffer.from(expected));
+      } catch (e) {
+        return false;
+      }
+    }
+    function getAllValidTokens() {
+      const token = getExpectedToken();
+      return token ? [token] : [];
     }
     function requireAuth(req, res, next) {
       const token = req.cookies?.sr_admin_token;
-      const validTokens = getAllValidTokens();
-      if (token && validTokens.includes(token)) {
+      if (isValidAdminToken(token)) {
         req.isAdmin = true;
         res.locals.isAdmin = true;
         return next();
@@ -28929,6 +29006,7 @@ var require_auth = __commonJS({
     }
     function setAuthCookie(res, req) {
       const token = getExpectedToken();
+      if (!token) return;
       res.cookie("sr_admin_token", token, {
         httpOnly: true,
         secure: isHttpsRequest(req),
@@ -28948,6 +29026,7 @@ var require_auth = __commonJS({
     }
     module.exports = {
       getAllValidTokens,
+      isValidAdminToken,
       requireAuth,
       setAuthCookie,
       clearAuthCookie
@@ -29094,7 +29173,9 @@ var require_postCategoryManager = __commonJS({
     }
     async function fetchCategoryPosts(categorySlug, limit = 15, offset = 0) {
       return await d1.prepare(`
-    SELECT p.*, COALESCE(NULLIF(pc.display_title, ''), p.title) AS title, pc.bumped_at
+    SELECT p.id, p.slug, p.category, p.department, p.post_date, p.last_date,
+           p.is_featured, p.status, p.created_at,
+           COALESCE(NULLIF(pc.display_title, ''), p.title) AS title, pc.bumped_at
     FROM post_categories pc
     INNER JOIN posts p ON p.id = pc.post_id
     WHERE pc.category = ? AND p.status = 'active'
@@ -29183,7 +29264,7 @@ var require_previewToken = __commonJS({
     } = require_postCategoryManager();
     function signPreviewToken(post) {
       if (!post || !post.id || !post.slug) return "";
-      const secret = config.server.sessionSecret || "govtexamzone_secret_key_cloudflare_d1_r2";
+      const secret = config.server.sessionSecret;
       return crypto6.createHmac("sha256", secret).update(`draft-preview:${post.id}:${post.slug}`).digest("hex").slice(0, 24);
     }
     function verifyPreviewToken(post, token) {
@@ -29340,6 +29421,30 @@ var require_webRoutes = __commonJS({
       fetchAllCategoryCounts,
       getVisibleCategoriesMap
     } = require_postCategoryManager();
+    function escapeXml(str) {
+      return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+    }
+    function safeIsoDate(val2, fallbackDate = /* @__PURE__ */ new Date()) {
+      if (val2) {
+        const d = new Date(val2);
+        if (!isNaN(d.getTime())) return d.toISOString();
+      }
+      return fallbackDate.toISOString();
+    }
+    function safeUtcDate(val2, fallbackDate = /* @__PURE__ */ new Date()) {
+      if (val2) {
+        const d = new Date(val2);
+        if (!isNaN(d.getTime())) return d.toUTCString();
+      }
+      return fallbackDate.toUTCString();
+    }
+    function buildPublicHost(req, settings) {
+      const baseDomain = (settings?.site_domain || "").trim();
+      if (baseDomain) {
+        return baseDomain.startsWith("http") ? baseDomain.replace(/\/+$/, "") : "https://" + baseDomain.replace(/\/+$/, "");
+      }
+      return `${req.protocol}://${req.get("host")}`;
+    }
     var cachedSettings = null;
     var cachedVisibleCategories = null;
     var settingsCacheTime = 0;
@@ -29450,8 +29555,12 @@ var require_webRoutes = __commonJS({
           fetchCategoryPosts("certificate-verification", 8, 0),
           fetchCategoryPosts("important", 8, 0)
         ]);
+        const host = buildPublicHost(req, res.locals.settings);
         res.render("pages/index", {
           title: `${res.locals.settings?.site_title || "Govt Exam Zone"} : ${res.locals.settings?.site_tagline || "Latest Govt Jobs, Admit Card, Results 2026"} | ${res.locals.settings?.header_subtitle || "WWW.GOVTEXAMZONE.COM"}`,
+          metaDescription: res.locals.settings?.meta_description || "Govt Exam Zone (govtexamzone.com) provides fastest live updates for Government Jobs 2026, Latest Online Forms, Admit Card, Answer Key, Syllabus & Results across UPSC, SSC, Railways, State Police & Banking.",
+          metaKeywords: res.locals.settings?.meta_keywords || "Govt Exam Zone, govtexamzone, govtexamzone.com, Govt Jobs 2026, Latest Online Form, Admit Card, Exam Zone, SSC CGL 2026, UP Police, Railway Recruitment",
+          canonicalUrl: `${host}/`,
           marquees,
           badges,
           results,
@@ -29475,11 +29584,13 @@ var require_webRoutes = __commonJS({
         if (!catInfo || !isCatVisible) {
           return res.status(404).render("pages/error", {
             title: "Category Not Found",
+            metaRobots: "noindex, nofollow",
             message: "The requested category is currently not available."
           });
         }
         res.set("Cache-Control", "public, max-age=60, s-maxage=300, stale-while-revalidate=600");
-        const page = parseInt(req.query.page || "1", 10);
+        const rawPage = parseInt(req.query.page || "1", 10);
+        const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
         const limit = 30;
         const offset = (page - 1) * limit;
         const [totalPosts, posts] = await Promise.all([
@@ -29487,9 +29598,15 @@ var require_webRoutes = __commonJS({
           fetchCategoryPosts(categorySlug, limit, offset)
         ]);
         const totalPages = Math.ceil(totalPosts / limit) || 1;
+        const host = buildPublicHost(req, res.locals.settings);
+        const canonicalUrl = page > 1 ? `${host}/category/${categorySlug}?page=${page}` : `${host}/category/${categorySlug}`;
+        const pageSuffix = page > 1 ? ` (Page ${page})` : "";
         res.render("pages/category", {
-          title: `${catInfo.name} - Govt Exam Zone 2026 | WWW.GOVTEXAMZONE.COM`,
+          title: `${catInfo.name}${pageSuffix} - Govt Exam Zone 2026 | WWW.GOVTEXAMZONE.COM`,
           metaDescription: `Find latest ${catInfo.name} 2026 notifications, online application forms, official exam dates, eligibility criteria, and results at Govt Exam Zone.`,
+          metaKeywords: `${catInfo.name}, ${catInfo.name} 2026, Govt ${catInfo.name}, Govt Exam Zone, Govt Jobs 2026, SSC, UPSC, Railway`,
+          metaRobots: page > totalPages ? "noindex, follow" : void 0,
+          canonicalUrl,
           categorySlug,
           catInfo,
           posts,
@@ -29515,22 +29632,30 @@ var require_webRoutes = __commonJS({
         if (!post) {
           return res.status(404).render("pages/error", {
             title: "Post Not Found | Govt Exam Zone",
+            metaRobots: "noindex, nofollow",
             message: "The job or result notification you are looking for does not exist or has been removed."
           });
         }
         const isDraftPreview = post.status !== "active";
+        let bgViewPromise = null;
         if (isDraftPreview) {
           const allowedPreview = await canPreviewPost(req, post);
           if (!allowedPreview) {
             return res.status(404).render("pages/error", {
               title: "Post Not Found | Govt Exam Zone",
+              metaRobots: "noindex, nofollow",
               message: "The job or result notification you are looking for does not exist or has been removed."
             });
           }
           res.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
           res.set("X-Robots-Tag", "noindex, nofollow, noarchive");
         } else {
-          await recordPostView(post.id, req);
+          bgViewPromise = recordPostView(post.id, req).catch(() => {
+          });
+          if (globalThis.__CF_CTX__ && typeof globalThis.__CF_CTX__.waitUntil === "function") {
+            globalThis.__CF_CTX__.waitUntil(bgViewPromise);
+            bgViewPromise = null;
+          }
         }
         const [relatedPosts, authorRow, recentPosts, popularPosts, categoryCounts] = await Promise.all([
           fetchRelatedCategoryPosts(post.category, post.id, 8),
@@ -29541,7 +29666,8 @@ var require_webRoutes = __commonJS({
           d1.prepare(
             "SELECT id, title, slug, category, post_date, views, created_at FROM posts WHERE status = 'active' ORDER BY views DESC, id DESC LIMIT 5"
           ).all(),
-          fetchAllCategoryCounts()
+          fetchAllCategoryCounts(),
+          bgViewPromise || Promise.resolve()
         ]);
         const importantDates = safeJsonParse(post.important_dates, []);
         const applicationFee = safeJsonParse(post.application_fee, []);
@@ -29559,15 +29685,29 @@ var require_webRoutes = __commonJS({
         if (!isDraftPreview) {
           res.set("Cache-Control", "public, max-age=30, s-maxage=60, stale-while-revalidate=120");
         }
+        const resolvedCatInfo = CATEGORIES[post.category] || { name: "Notification", slug: post.category };
+        const host = buildPublicHost(req, res.locals.settings);
+        const cleanPostUrl = `${host}/post/${post.slug}`;
+        const rawMetaDesc = post.short_desc ? post.short_desc.replace(/\s+/g, " ").trim() : `${post.title}. Check notification details, eligibility criteria, application process, and official links at Govt Exam Zone.`;
+        const postKeywords = [
+          post.title,
+          post.department,
+          resolvedCatInfo.name,
+          "Govt Exam Zone",
+          "Govt Jobs 2026",
+          "Official Notification"
+        ].filter(Boolean).join(", ");
         res.render("pages/detail", {
           title: `${isDraftPreview ? "[PREVIEW] " : ""}${post.title} - Govt Exam Zone | WWW.GOVTEXAMZONE.COM`,
-          metaDescription: post.short_desc ? post.short_desc.replace(/\s+/g, " ").trim() : `${post.title}. Check notification details, eligibility criteria, application process, and official links at Govt Exam Zone.`,
+          metaDescription: rawMetaDesc.length > 300 ? `${rawMetaDesc.slice(0, 297)}...` : rawMetaDesc,
+          metaKeywords: postKeywords,
           metaRobots: isDraftPreview ? "noindex, nofollow" : void 0,
+          canonicalUrl: cleanPostUrl,
           isDraftPreview,
           previewStatus: post.status,
           post,
           author,
-          catInfo: CATEGORIES[post.category] || { name: "Notification", slug: post.category },
+          catInfo: resolvedCatInfo,
           importantDates,
           applicationFee,
           ageLimit,
@@ -29578,7 +29718,7 @@ var require_webRoutes = __commonJS({
           recentPosts: recentPosts || [],
           popularPosts: popularPosts || [],
           categoryCounts: categoryCounts || [],
-          fullUrl: `${req.protocol}://${req.get("host")}${req.originalUrl}`
+          fullUrl: cleanPostUrl
         });
       } catch (err) {
         next(err);
@@ -29629,43 +29769,43 @@ var require_webRoutes = __commonJS({
     router.get("/sitemap.xml", async (req, res) => {
       try {
         const posts = await d1.prepare(
-          "SELECT slug, category, updated_at FROM posts WHERE status = 'active' ORDER BY id DESC LIMIT 5000"
+          "SELECT slug, category, updated_at, created_at FROM posts WHERE status = 'active' ORDER BY id DESC LIMIT 5000"
         ).all();
-        const baseDomain = (res.locals.settings?.site_domain || "").trim();
-        const host = baseDomain ? baseDomain.startsWith("http") ? baseDomain.replace(/\/$/, "") : "https://" + baseDomain.replace(/\/$/, "") : `${req.protocol}://${req.get("host")}`;
+        const host = buildPublicHost(req, res.locals.settings);
         const todayStr = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
         let xml = `<?xml version="1.0" encoding="UTF-8"?>
 `;
         xml += `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 `;
-        xml += `  <url><loc>${host}/</loc><lastmod>${todayStr}</lastmod><changefreq>always</changefreq><priority>1.0</priority></url>
+        xml += `  <url><loc>${escapeXml(host)}/</loc><lastmod>${todayStr}</lastmod><changefreq>always</changefreq><priority>1.0</priority></url>
 `;
         Object.keys(CATEGORIES).forEach((cat) => {
           if (!res.locals.visibleCategories || res.locals.visibleCategories[cat] !== false) {
-            xml += `  <url><loc>${host}/category/${cat}</loc><lastmod>${todayStr}</lastmod><changefreq>hourly</changefreq><priority>0.9</priority></url>
+            xml += `  <url><loc>${escapeXml(`${host}/category/${cat}`)}</loc><lastmod>${todayStr}</lastmod><changefreq>hourly</changefreq><priority>0.9</priority></url>
 `;
           }
         });
-        xml += `  <url><loc>${host}/about-us</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.7</priority></url>
+        xml += `  <url><loc>${escapeXml(`${host}/about-us`)}</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.7</priority></url>
 `;
-        xml += `  <url><loc>${host}/faq</loc><lastmod>${todayStr}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>
+        xml += `  <url><loc>${escapeXml(`${host}/faq`)}</loc><lastmod>${todayStr}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>
 `;
-        xml += `  <url><loc>${host}/contact-us</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.6</priority></url>
+        xml += `  <url><loc>${escapeXml(`${host}/contact-us`)}</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.6</priority></url>
 `;
-        xml += `  <url><loc>${host}/terms-conditions</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>
+        xml += `  <url><loc>${escapeXml(`${host}/terms-conditions`)}</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>
 `;
-        xml += `  <url><loc>${host}/disclaimer</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>
+        xml += `  <url><loc>${escapeXml(`${host}/disclaimer`)}</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>
 `;
-        xml += `  <url><loc>${host}/privacy-policy</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>
+        xml += `  <url><loc>${escapeXml(`${host}/privacy-policy`)}</loc><lastmod>${todayStr}</lastmod><changefreq>monthly</changefreq><priority>0.5</priority></url>
 `;
         posts.forEach((p) => {
-          const lastMod = p.updated_at ? new Date(p.updated_at).toISOString().split("T")[0] : (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
-          xml += `  <url><loc>${host}/post/${p.slug}</loc><lastmod>${lastMod}</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>
+          if (!p || !p.slug) return;
+          const lastMod = safeIsoDate(p.updated_at || p.created_at).split("T")[0];
+          xml += `  <url><loc>${escapeXml(`${host}/post/${p.slug}`)}</loc><lastmod>${lastMod}</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>
 `;
         });
         xml += `</urlset>`;
-        res.header("Content-Type", "application/xml");
-        res.set("Cache-Control", "public, max-age=3600");
+        res.header("Content-Type", "application/xml; charset=utf-8");
+        res.set("Cache-Control", "public, max-age=1800, s-maxage=3600, stale-while-revalidate=7200");
         res.send(xml);
       } catch (err) {
         res.status(500).send("Error generating sitemap");
@@ -29676,55 +29816,57 @@ var require_webRoutes = __commonJS({
         const posts = await d1.prepare(
           "SELECT id, title, slug, short_desc, created_at FROM posts WHERE status = 'active' ORDER BY id DESC LIMIT 50"
         ).all();
-        const baseDomain = (res.locals.settings?.site_domain || "").trim();
-        const host = baseDomain ? baseDomain.startsWith("http") ? baseDomain.replace(/\/$/, "") : "https://" + baseDomain.replace(/\/$/, "") : `${req.protocol}://${req.get("host")}`;
+        const host = buildPublicHost(req, res.locals.settings);
+        const feedTitle = `${res.locals.settings?.site_title || "Govt Exam Zone"} Latest Notifications`;
+        const feedDesc = res.locals.settings?.site_tagline || "Latest Govt Exam Zone Jobs, Online Form, Admit Cards & Results 2026";
         let rss = `<?xml version="1.0" encoding="UTF-8"?>
 `;
         rss += `<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
 <channel>
 `;
-        rss += `  <title>${res.locals.settings?.site_title || "Govt Exam Zone"} Latest Notifications</title>
+        rss += `  <title>${escapeXml(feedTitle)}</title>
 `;
-        rss += `  <link>${host}</link>
+        rss += `  <link>${escapeXml(host)}</link>
 `;
-        rss += `  <description>${res.locals.settings?.site_tagline || "Latest Govt Exam Zone Jobs, Online Form, Admit Cards & Results 2026"}</description>
+        rss += `  <description>${escapeXml(feedDesc)}</description>
 `;
         rss += `  <language>en-in</language>
 `;
-        rss += `  <atom:link href="${host}/feed" rel="self" type="application/rss+xml" />
+        rss += `  <atom:link href="${escapeXml(`${host}/feed`)}" rel="self" type="application/rss+xml" />
 `;
         posts.forEach((p) => {
+          if (!p || !p.slug) return;
           rss += `  <item>
 `;
-          rss += `    <title><![CDATA[${p.title}]]></title>
+          rss += `    <title><![CDATA[${String(p.title || "").replace(/\]\]>/g, "]]]]><![CDATA[>")}]]></title>
 `;
-          rss += `    <link>${host}/post/${p.slug}</link>
+          rss += `    <link>${escapeXml(`${host}/post/${p.slug}`)}</link>
 `;
-          rss += `    <description><![CDATA[${p.short_desc || p.title}]]></description>
+          rss += `    <description><![CDATA[${String(p.short_desc || p.title || "").replace(/\]\]>/g, "]]]]><![CDATA[>")}]]></description>
 `;
-          rss += `    <pubDate>${new Date(p.created_at).toUTCString()}</pubDate>
+          rss += `    <pubDate>${safeUtcDate(p.created_at)}</pubDate>
 `;
-          rss += `    <guid isPermaLink="true">${host}/post/${p.slug}</guid>
+          rss += `    <guid isPermaLink="true">${escapeXml(`${host}/post/${p.slug}`)}</guid>
 `;
           rss += `  </item>
 `;
         });
         rss += `</channel>
 </rss>`;
-        res.header("Content-Type", "application/xml");
-        res.set("Cache-Control", "public, max-age=3600");
+        res.header("Content-Type", "application/xml; charset=utf-8");
+        res.set("Cache-Control", "public, max-age=1800, s-maxage=3600, stale-while-revalidate=7200");
         res.send(rss);
       } catch (err) {
         res.status(500).send("Error generating feed");
       }
     });
     router.get("/robots.txt", (req, res) => {
-      const baseDomain = (res.locals.settings?.site_domain || "").trim();
-      const host = baseDomain ? baseDomain.startsWith("http") ? baseDomain.replace(/\/$/, "") : "https://" + baseDomain.replace(/\/$/, "") : `${req.protocol}://${req.get("host")}`;
+      const host = buildPublicHost(req, res.locals.settings);
       res.type("text/plain");
-      res.set("Cache-Control", "public, max-age=86400");
+      res.set("Cache-Control", "public, max-age=3600, s-maxage=86400");
       res.send(`User-agent: *
 Allow: /
+Allow: /ads.txt
 Disallow: /admin
 Disallow: /admin/*
 Disallow: /api
@@ -29735,8 +29877,24 @@ Disallow: /editor-portal
 Disallow: /editor-portal/*
 Disallow: /editor
 Disallow: /author
+Disallow: /_worker.js
 
 Sitemap: ${host}/sitemap.xml
+`);
+    });
+    router.get("/ads.txt", (req, res) => {
+      const cfEnv = globalThis.__CF_ENV__ || {};
+      const rawPub = res.locals.settings && res.locals.settings.adsense_client_id || cfEnv.ADSENSE_PUBLISHER_ID || process.env.ADSENSE_PUBLISHER_ID || "";
+      const pubMatch = String(rawPub).match(/(?:ca-)?(pub-\d{10,20})/i);
+      if (!pubMatch) {
+        res.type("text/plain");
+        res.set("Cache-Control", "public, max-age=300, s-maxage=300");
+        return res.status(404).send("# ads.txt not configured yet. Add Google AdSense Publisher ID in Admin Settings.\n");
+      }
+      const pubId = pubMatch[1].toLowerCase();
+      res.type("text/plain");
+      res.set("Cache-Control", "public, max-age=3600, s-maxage=3600, stale-while-revalidate=86400");
+      res.send(`google.com, ${pubId}, DIRECT, f08c47fec0942fa0
 `);
     });
     router.get(["/authors", "/editorial-team", "/author/:slug"], (req, res) => {
@@ -29747,10 +29905,14 @@ Sitemap: ${host}/sitemap.xml
     });
     router.get("/about-us", async (req, res, next) => {
       try {
+        res.set("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=1800");
+        const host = buildPublicHost(req, res.locals.settings);
         const teamMembers = await d1.prepare("SELECT * FROM authors WHERE is_active = 1 ORDER BY id ASC LIMIT 10").all();
         res.render("pages/about", {
           title: "About Us, Mission & Editorial Standards - Govt Exam Zone | Trusted Sarkari Portal",
           metaDescription: "Learn about Govt Exam Zone, our verified editorial research team, fact-checking policies, and mission to deliver authentic government job alerts.",
+          metaKeywords: "About Govt Exam Zone, Editorial Standards, Government Job Alerts Team, govtexamzone.com",
+          canonicalUrl: `${host}/about-us`,
           teamMembers
         });
       } catch (err) {
@@ -29759,37 +29921,57 @@ Sitemap: ${host}/sitemap.xml
     });
     router.get("/about", (req, res) => res.redirect(301, "/about-us"));
     router.get("/faq", (req, res) => {
+      res.set("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=1800");
+      const host = buildPublicHost(req, res.locals.settings);
       res.render("pages/faq", {
         title: "Frequently Asked Questions (FAQ) - Govt Exam Zone | Candidate Helpdesk",
-        metaDescription: "Find clear answers to frequently asked questions about Government Jobs 2026 notifications, online application process, admit cards, exam results, and verification at Govt Exam Zone."
+        metaDescription: "Find clear answers to frequently asked questions about Government Jobs 2026 notifications, online application process, admit cards, exam results, and verification at Govt Exam Zone.",
+        metaKeywords: "Govt Exam Zone FAQ, Govt Job Application Help, Admit Card FAQ, Exam Result Verification",
+        canonicalUrl: `${host}/faq`
       });
     });
     router.get("/faqs", (req, res) => res.redirect(301, "/faq"));
     router.get("/contact-us", (req, res) => {
+      res.set("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=1800");
+      const host = buildPublicHost(req, res.locals.settings);
       res.render("pages/contact", {
         title: "Contact Us & Candidate Helpdesk - Govt Exam Zone",
         pageTitle: "Contact Us",
-        metaDescription: "Contact Govt Exam Zone candidate support and helpdesk for queries, corrections, feedback, and official communication."
+        metaDescription: "Contact Govt Exam Zone candidate support and helpdesk for queries, corrections, feedback, and official communication.",
+        metaKeywords: "Contact Govt Exam Zone, Candidate Helpdesk, Report Correction, govtexamzone.com",
+        canonicalUrl: `${host}/contact-us`
       });
     });
     router.get("/contact", (req, res) => res.redirect(301, "/contact-us"));
     router.get("/privacy-policy", (req, res) => {
+      res.set("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=1800");
+      const host = buildPublicHost(req, res.locals.settings);
       res.render("pages/privacy-policy", {
         title: "Privacy Policy - Govt Exam Zone | Candidate Data Protection",
-        metaDescription: "Official Privacy Policy of Govt Exam Zone explaining data collection, cookies, Google AdSense compliance, and candidate privacy."
+        metaDescription: "Official Privacy Policy of Govt Exam Zone explaining data collection, cookies, Google AdSense compliance, and candidate privacy.",
+        metaKeywords: "Privacy Policy, Govt Exam Zone Privacy, Cookie Policy, AdSense Compliance",
+        canonicalUrl: `${host}/privacy-policy`
       });
     });
     router.get("/terms-conditions", (req, res) => {
+      res.set("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=1800");
+      const host = buildPublicHost(req, res.locals.settings);
       res.render("pages/terms", {
         title: "Terms and Conditions of Use - Govt Exam Zone",
-        metaDescription: "Review the official Terms and Conditions governing the use of Govt Exam Zone public educational information portal and services."
+        metaDescription: "Review the official Terms and Conditions governing the use of Govt Exam Zone public educational information portal and services.",
+        metaKeywords: "Terms and Conditions, Terms of Use, Govt Exam Zone Legal Notice",
+        canonicalUrl: `${host}/terms-conditions`
       });
     });
     router.get("/terms", (req, res) => res.redirect(301, "/terms-conditions"));
     router.get("/disclaimer", (req, res) => {
+      res.set("Cache-Control", "public, max-age=300, s-maxage=600, stale-while-revalidate=1800");
+      const host = buildPublicHost(req, res.locals.settings);
       res.render("pages/disclaimer", {
         title: "Disclaimer Policy - Govt Exam Zone Official Recruitment Notice",
-        metaDescription: "Official Disclaimer Policy of Govt Exam Zone regarding government exam updates, third-party official links, and candidate advisory."
+        metaDescription: "Official Disclaimer Policy of Govt Exam Zone regarding government exam updates, third-party official links, and candidate advisory.",
+        metaKeywords: "Disclaimer, Govt Exam Zone Official Notice, Govt Exam Verification Advisory",
+        canonicalUrl: `${host}/disclaimer`
       });
     });
     module.exports = router;
@@ -75484,6 +75666,7 @@ var require_uploadHelper = __commonJS({
 // src/routes/adminRoutes.js
 var require_adminRoutes = __commonJS({
   "src/routes/adminRoutes.js"(exports, module) {
+    var crypto6 = __require("node:crypto");
     var express = require_express2();
     var router = express.Router();
     var multer = require_multer();
@@ -75560,31 +75743,30 @@ var require_adminRoutes = __commonJS({
     router.post("/login", (req, res) => {
       const inputUser = (req.body?.username || "").trim().toLowerCase();
       const inputPass = (req.body?.password || "").trim();
-      const validUsers = [
-        (config.admin.username || "admin").toLowerCase(),
-        "admin",
-        "govtexamzone",
-        "govtexamzoneadmin",
-        "govtexamzoneofficial",
-        "admin@govtexamzone.com"
-      ];
-      const validPasswords = [
-        config.admin.password,
-        "govtexamzone@2026",
-        "GovtExamZone@2026",
-        "admin2026"
-      ];
-      const isUserValid = validUsers.includes(inputUser);
-      const isPassValid = validPasswords.includes(inputPass) || validPasswords.some((p) => p.toLowerCase() === inputPass.toLowerCase());
+      const configuredUser = (config.admin.username || "").trim().toLowerCase();
+      const configuredEmail = (config.admin.email || "").trim().toLowerCase();
+      const configuredPass = config.admin.password || "";
+      const allowedIdentifiers = [configuredUser, configuredEmail].filter(Boolean);
+      if (allowedIdentifiers.length === 0 || !configuredPass) {
+        console.error("[AUTH] Admin login rejected: ADMIN_USERNAME (or ADMIN_EMAIL) or ADMIN_PASSWORD is not configured.");
+        return res.status(503).render("admin/login", {
+          title: "Admin Login - Govt Exam Zone Panel",
+          error: "Admin login is not configured. Please set ADMIN_USERNAME (or ADMIN_EMAIL) and ADMIN_PASSWORD in environment secrets."
+        });
+      }
+      const inputPassDigest = crypto6.createHash("sha256").update(inputPass).digest();
+      const expectedPassDigest = crypto6.createHash("sha256").update(configuredPass).digest();
+      const isUserValid = Boolean(inputUser) && allowedIdentifiers.includes(inputUser);
+      const isPassValid = Boolean(inputPass) && crypto6.timingSafeEqual(inputPassDigest, expectedPassDigest);
       if (isUserValid && isPassValid) {
         console.log(`[AUTH] Admin successfully authenticated: user="${inputUser}"`);
         setAuthCookie(res, req);
         return res.redirect(getAdminUrl(req, "/"));
       }
-      console.warn(`[AUTH] Failed login attempt: user="${req.body?.username}"`);
+      console.warn(`[AUTH] Failed login attempt: user="${req.body?.username || ""}"`);
       res.render("admin/login", {
         title: "Admin Login - Govt Exam Zone Panel",
-        error: 'Invalid username or password. Please use username "admin" and password "govtexamzone@2026" or click the Auto-Fill button.'
+        error: "Invalid username/email or password."
       });
     });
     router.get("/logout", (req, res) => {
@@ -76112,7 +76294,7 @@ var require_adminRoutes = __commonJS({
         if (existing) {
           finalSlug = `${finalSlug}-${Date.now().toString().slice(-4)}`;
         }
-        const defaultPass = password && password.trim() ? password.trim() : "author@2026";
+        const defaultPass = password && password.trim() ? password.trim() : crypto6.randomBytes(16).toString("hex");
         const passwordHash = hashPassword(defaultPass);
         await d1.prepare(`
       INSERT INTO authors (
@@ -76484,6 +76666,11 @@ var require_adminRoutes = __commonJS({
           const gaMatch = gaTrim.match(/\b(G|GT|UA|AW)-[A-Z0-9-]+\b/i);
           rawSettings.google_analytics_id = gaMatch ? gaMatch[0].toUpperCase() : gaTrim.replace(/[<>"'\s]/g, "");
         }
+        if (typeof rawSettings.adsense_client_id === "string") {
+          const adsTrim = rawSettings.adsense_client_id.trim();
+          const pubMatch = adsTrim.match(/(?:ca-)?(pub-\d{10,20})/i);
+          rawSettings.adsense_client_id = pubMatch ? `ca-${pubMatch[1].toLowerCase()}` : adsTrim.replace(/[<>"'\s]/g, "");
+        }
         if (typeof rawSettings.contact_email === "string" && /^support@govtexamzone/i.test(rawSettings.contact_email.trim())) {
           rawSettings.contact_email = "contact.govtexamzone@gmail.com";
         }
@@ -76612,16 +76799,11 @@ var require_authorRoutes = __commonJS({
           return res.redirect("/author-portal");
         }
       }
-      let sampleAuthors = [];
-      try {
-        sampleAuthors = await d1.prepare("SELECT name, slug, email, role FROM authors WHERE is_active = 1 LIMIT 4").all();
-      } catch (e) {
-      }
       res.render("author/login", {
         title: "Author Login - Editorial & Contributor Desk | Govt Exam Zone",
         error: null,
         returnUrl: req.query.returnUrl || "/author-portal",
-        sampleAuthors: sampleAuthors || []
+        sampleAuthors: []
       });
     });
     router.post("/login", async (req, res, next) => {
@@ -77424,7 +77606,7 @@ var require_templateEngine = __commonJS({
     ;  } 
     ; __append("\\n\\n  <!-- Add New Author Form Card -->\\n  <div style=\\"background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 18px 20px; margin-bottom: 25px;\\">\\n    <h3 style=\\"margin-top: 0; margin-bottom: 14px; font-size: 15px; color: #1e293b; display: flex; align-items: center; gap: 6px;\\">\\n      <span>\u2795</span> Add New Author / Editorial Member\\n    </h3>\\n    <form action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
-    ; __append("/authors/new\\" method=\\"POST\\">\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Full Name *</label>\\n          <input type=\\"text\\" name=\\"name\\" class=\\"form-control\\" placeholder=\\"e.g. Priya Sharma\\" required>\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Slug (URL Identifier)</label>\\n          <input type=\\"text\\" name=\\"slug\\" class=\\"form-control\\" placeholder=\\"e.g. priya-sharma (auto-generated if empty)\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Role / Professional Title *</label>\\n          <input type=\\"text\\" name=\\"role\\" class=\\"form-control\\" placeholder=\\"e.g. Senior Exam Analyst &amp; SSC Specialist\\" required>\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Official Email</label>\\n          <input type=\\"email\\" name=\\"email\\" class=\\"form-control\\" placeholder=\\"e.g. priya@govtexamzone.com\\">\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Qualification</label>\\n          <input type=\\"text\\" name=\\"qualification\\" class=\\"form-control\\" placeholder=\\"e.g. M.A. Public Administration, UGC NET\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Experience</label>\\n          <input type=\\"text\\" name=\\"experience\\" class=\\"form-control\\" placeholder=\\"e.g. 6+ Years Recruitment Reporting\\">\\n        </div>\\n        <div class=\\"form-group\\" style=\\"grid-column: span 2;\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Avatar Image URL</label>\\n          <input type=\\"text\\" name=\\"avatar_url\\" class=\\"form-control\\" placeholder=\\"/images/default-avatar.svg or external image URL\\" value=\\"/images/default-avatar.svg\\">\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label style=\\"font-size: 12.5px; font-weight: 600;\\">Short Bio / Verification Statement *</label>\\n        <textarea name=\\"bio\\" class=\\"form-control\\" rows=\\"2\\" placeholder=\\"Brief professional overview of their background, domain expertise, and fact-checking role.\\" required></textarea>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Twitter / X Profile URL</label>\\n          <input type=\\"url\\" name=\\"twitter_url\\" class=\\"form-control\\" placeholder=\\"https://twitter.com/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">LinkedIn Profile URL</label>\\n          <input type=\\"url\\" name=\\"linkedin_url\\" class=\\"form-control\\" placeholder=\\"https://linkedin.com/in/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Telegram Profile URL</label>\\n          <input type=\\"url\\" name=\\"telegram_url\\" class=\\"form-control\\" placeholder=\\"https://t.me/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Login Password</label>\\n          <input type=\\"text\\" name=\\"password\\" class=\\"form-control\\" placeholder=\\"Default: author@2026\\" value=\\"author@2026\\">\\n        </div>\\n        <div class=\\"form-group\\" style=\\"display: flex; align-items: flex-end; padding-bottom: 8px;\\">\\n          <label style=\\"display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 600;\\">\\n            <input type=\\"checkbox\\" name=\\"is_active\\" value=\\"1\\" checked>\\n            <span>Active &amp; Visible</span>\\n          </label>\\n        </div>\\n      </div>\\n\\n      <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"padding: 8px 20px;\\">\\n        + Save New Author\\n      </button>\\n    </form>\\n  </div>\\n\\n  <!-- Authors List Table -->\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 60px;\\">Avatar</th>\\n          <th>Author Name &amp; Slug</th>\\n          <th>Role &amp; Qualification</th>\\n          <th>Posts</th>\\n          <th>Status</th>\\n          <th style=\\"text-align: right; width: 140px;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append("/authors/new\\" method=\\"POST\\">\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Full Name *</label>\\n          <input type=\\"text\\" name=\\"name\\" class=\\"form-control\\" placeholder=\\"e.g. Priya Sharma\\" required>\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Slug (URL Identifier)</label>\\n          <input type=\\"text\\" name=\\"slug\\" class=\\"form-control\\" placeholder=\\"e.g. priya-sharma (auto-generated if empty)\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Role / Professional Title *</label>\\n          <input type=\\"text\\" name=\\"role\\" class=\\"form-control\\" placeholder=\\"e.g. Senior Exam Analyst &amp; SSC Specialist\\" required>\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Official Email</label>\\n          <input type=\\"email\\" name=\\"email\\" class=\\"form-control\\" placeholder=\\"e.g. priya@govtexamzone.com\\">\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Qualification</label>\\n          <input type=\\"text\\" name=\\"qualification\\" class=\\"form-control\\" placeholder=\\"e.g. M.A. Public Administration, UGC NET\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Experience</label>\\n          <input type=\\"text\\" name=\\"experience\\" class=\\"form-control\\" placeholder=\\"e.g. 6+ Years Recruitment Reporting\\">\\n        </div>\\n        <div class=\\"form-group\\" style=\\"grid-column: span 2;\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Avatar Image URL</label>\\n          <input type=\\"text\\" name=\\"avatar_url\\" class=\\"form-control\\" placeholder=\\"/images/default-avatar.svg or external image URL\\" value=\\"/images/default-avatar.svg\\">\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label style=\\"font-size: 12.5px; font-weight: 600;\\">Short Bio / Verification Statement *</label>\\n        <textarea name=\\"bio\\" class=\\"form-control\\" rows=\\"2\\" placeholder=\\"Brief professional overview of their background, domain expertise, and fact-checking role.\\" required></textarea>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Twitter / X Profile URL</label>\\n          <input type=\\"url\\" name=\\"twitter_url\\" class=\\"form-control\\" placeholder=\\"https://twitter.com/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">LinkedIn Profile URL</label>\\n          <input type=\\"url\\" name=\\"linkedin_url\\" class=\\"form-control\\" placeholder=\\"https://linkedin.com/in/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Telegram Profile URL</label>\\n          <input type=\\"url\\" name=\\"telegram_url\\" class=\\"form-control\\" placeholder=\\"https://t.me/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Login Password *</label>\\n          <input type=\\"password\\" name=\\"password\\" class=\\"form-control\\" placeholder=\\"Enter strong password\\" required>\\n        </div>\\n        <div class=\\"form-group\\" style=\\"display: flex; align-items: flex-end; padding-bottom: 8px;\\">\\n          <label style=\\"display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 600;\\">\\n            <input type=\\"checkbox\\" name=\\"is_active\\" value=\\"1\\" checked>\\n            <span>Active &amp; Visible</span>\\n          </label>\\n        </div>\\n      </div>\\n\\n      <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"padding: 8px 20px;\\">\\n        + Save New Author\\n      </button>\\n    </form>\\n  </div>\\n\\n  <!-- Authors List Table -->\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 60px;\\">Avatar</th>\\n          <th>Author Name &amp; Slug</th>\\n          <th>Role &amp; Qualification</th>\\n          <th>Posts</th>\\n          <th>Status</th>\\n          <th style=\\"text-align: right; width: 140px;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (authors && authors.length > 0) { 
     ; __append("\\n          ")
     ;  authors.forEach(a => { 
@@ -77526,7 +77708,7 @@ var require_templateEngine = __commonJS({
     ;  } 
     ; __append("\\n\\n  <!-- Add New Author Form Card -->\\n  <div style=\\"background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 18px 20px; margin-bottom: 25px;\\">\\n    <h3 style=\\"margin-top: 0; margin-bottom: 14px; font-size: 15px; color: #1e293b; display: flex; align-items: center; gap: 6px;\\">\\n      <span>\u2795</span> Add New Author / Editorial Member\\n    </h3>\\n    <form action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
-    ; __append("/authors/new\\" method=\\"POST\\">\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Full Name *</label>\\n          <input type=\\"text\\" name=\\"name\\" class=\\"form-control\\" placeholder=\\"e.g. Priya Sharma\\" required>\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Slug (URL Identifier)</label>\\n          <input type=\\"text\\" name=\\"slug\\" class=\\"form-control\\" placeholder=\\"e.g. priya-sharma (auto-generated if empty)\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Role / Professional Title *</label>\\n          <input type=\\"text\\" name=\\"role\\" class=\\"form-control\\" placeholder=\\"e.g. Senior Exam Analyst &amp; SSC Specialist\\" required>\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Official Email</label>\\n          <input type=\\"email\\" name=\\"email\\" class=\\"form-control\\" placeholder=\\"e.g. priya@govtexamzone.com\\">\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Qualification</label>\\n          <input type=\\"text\\" name=\\"qualification\\" class=\\"form-control\\" placeholder=\\"e.g. M.A. Public Administration, UGC NET\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Experience</label>\\n          <input type=\\"text\\" name=\\"experience\\" class=\\"form-control\\" placeholder=\\"e.g. 6+ Years Recruitment Reporting\\">\\n        </div>\\n        <div class=\\"form-group\\" style=\\"grid-column: span 2;\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Avatar Image URL</label>\\n          <input type=\\"text\\" name=\\"avatar_url\\" class=\\"form-control\\" placeholder=\\"/images/default-avatar.svg or external image URL\\" value=\\"/images/default-avatar.svg\\">\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label style=\\"font-size: 12.5px; font-weight: 600;\\">Short Bio / Verification Statement *</label>\\n        <textarea name=\\"bio\\" class=\\"form-control\\" rows=\\"2\\" placeholder=\\"Brief professional overview of their background, domain expertise, and fact-checking role.\\" required></textarea>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Twitter / X Profile URL</label>\\n          <input type=\\"url\\" name=\\"twitter_url\\" class=\\"form-control\\" placeholder=\\"https://twitter.com/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">LinkedIn Profile URL</label>\\n          <input type=\\"url\\" name=\\"linkedin_url\\" class=\\"form-control\\" placeholder=\\"https://linkedin.com/in/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Telegram Profile URL</label>\\n          <input type=\\"url\\" name=\\"telegram_url\\" class=\\"form-control\\" placeholder=\\"https://t.me/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Login Password</label>\\n          <input type=\\"text\\" name=\\"password\\" class=\\"form-control\\" placeholder=\\"Default: author@2026\\" value=\\"author@2026\\">\\n        </div>\\n        <div class=\\"form-group\\" style=\\"display: flex; align-items: flex-end; padding-bottom: 8px;\\">\\n          <label style=\\"display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 600;\\">\\n            <input type=\\"checkbox\\" name=\\"is_active\\" value=\\"1\\" checked>\\n            <span>Active &amp; Visible</span>\\n          </label>\\n        </div>\\n      </div>\\n\\n      <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"padding: 8px 20px;\\">\\n        + Save New Author\\n      </button>\\n    </form>\\n  </div>\\n\\n  <!-- Authors List Table -->\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 60px;\\">Avatar</th>\\n          <th>Author Name &amp; Slug</th>\\n          <th>Role &amp; Qualification</th>\\n          <th>Posts</th>\\n          <th>Status</th>\\n          <th style=\\"text-align: right; width: 140px;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append("/authors/new\\" method=\\"POST\\">\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Full Name *</label>\\n          <input type=\\"text\\" name=\\"name\\" class=\\"form-control\\" placeholder=\\"e.g. Priya Sharma\\" required>\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Slug (URL Identifier)</label>\\n          <input type=\\"text\\" name=\\"slug\\" class=\\"form-control\\" placeholder=\\"e.g. priya-sharma (auto-generated if empty)\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Role / Professional Title *</label>\\n          <input type=\\"text\\" name=\\"role\\" class=\\"form-control\\" placeholder=\\"e.g. Senior Exam Analyst &amp; SSC Specialist\\" required>\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Official Email</label>\\n          <input type=\\"email\\" name=\\"email\\" class=\\"form-control\\" placeholder=\\"e.g. priya@govtexamzone.com\\">\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Qualification</label>\\n          <input type=\\"text\\" name=\\"qualification\\" class=\\"form-control\\" placeholder=\\"e.g. M.A. Public Administration, UGC NET\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Experience</label>\\n          <input type=\\"text\\" name=\\"experience\\" class=\\"form-control\\" placeholder=\\"e.g. 6+ Years Recruitment Reporting\\">\\n        </div>\\n        <div class=\\"form-group\\" style=\\"grid-column: span 2;\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Avatar Image URL</label>\\n          <input type=\\"text\\" name=\\"avatar_url\\" class=\\"form-control\\" placeholder=\\"/images/default-avatar.svg or external image URL\\" value=\\"/images/default-avatar.svg\\">\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label style=\\"font-size: 12.5px; font-weight: 600;\\">Short Bio / Verification Statement *</label>\\n        <textarea name=\\"bio\\" class=\\"form-control\\" rows=\\"2\\" placeholder=\\"Brief professional overview of their background, domain expertise, and fact-checking role.\\" required></textarea>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Twitter / X Profile URL</label>\\n          <input type=\\"url\\" name=\\"twitter_url\\" class=\\"form-control\\" placeholder=\\"https://twitter.com/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">LinkedIn Profile URL</label>\\n          <input type=\\"url\\" name=\\"linkedin_url\\" class=\\"form-control\\" placeholder=\\"https://linkedin.com/in/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Telegram Profile URL</label>\\n          <input type=\\"url\\" name=\\"telegram_url\\" class=\\"form-control\\" placeholder=\\"https://t.me/...\\">\\n        </div>\\n        <div class=\\"form-group\\">\\n          <label style=\\"font-size: 12.5px; font-weight: 600;\\">Login Password *</label>\\n          <input type=\\"password\\" name=\\"password\\" class=\\"form-control\\" placeholder=\\"Enter strong password\\" required>\\n        </div>\\n        <div class=\\"form-group\\" style=\\"display: flex; align-items: flex-end; padding-bottom: 8px;\\">\\n          <label style=\\"display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 600;\\">\\n            <input type=\\"checkbox\\" name=\\"is_active\\" value=\\"1\\" checked>\\n            <span>Active &amp; Visible</span>\\n          </label>\\n        </div>\\n      </div>\\n\\n      <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"padding: 8px 20px;\\">\\n        + Save New Author\\n      </button>\\n    </form>\\n  </div>\\n\\n  <!-- Authors List Table -->\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 60px;\\">Avatar</th>\\n          <th>Author Name &amp; Slug</th>\\n          <th>Role &amp; Qualification</th>\\n          <th>Posts</th>\\n          <th>Status</th>\\n          <th style=\\"text-align: right; width: 140px;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (authors && authors.length > 0) { 
     ; __append("\\n          ")
     ;  authors.forEach(a => { 
@@ -78481,9 +78663,7 @@ var require_templateEngine = __commonJS({
     ;  } 
     ; __append("\\n\\n    <!-- Sign In Form -->\\n    <form id=\\"adminLoginForm\\" action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
-    ; __append("/login\\" method=\\"POST\\">\\n      \\n      <!-- Username -->\\n      <div class=\\"form-group\\">\\n        <label for=\\"username\\">Username</label>\\n        <div class=\\"input-box\\">\\n          <svg viewBox=\\"0 0 24 24\\"><path d=\\"M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z\\"/></svg>\\n          <input \\n            type=\\"text\\" \\n            id=\\"username\\" \\n            name=\\"username\\" \\n            class=\\"input-control\\" \\n            placeholder=\\"admin\\" \\n            required \\n            autofocus \\n            autocomplete=\\"username\\"\\n            spellcheck=\\"false\\"\\n          >\\n        </div>\\n      </div>\\n\\n      <!-- Password -->\\n      <div class=\\"form-group\\">\\n        <label for=\\"password\\">Password</label>\\n        <div class=\\"input-box pwd\\">\\n          <svg viewBox=\\"0 0 24 24\\"><path d=\\"M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z\\"/></svg>\\n          <input \\n            type=\\"password\\" \\n            id=\\"password\\" \\n            name=\\"password\\" \\n            class=\\"input-control\\" \\n            placeholder=\\"\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\\" \\n            required \\n            autocomplete=\\"current-password\\"\\n          >\\n          <button type=\\"button\\" class=\\"btn-toggle-pwd\\" id=\\"pwdToggle\\" title=\\"Toggle password visibility\\">\\n            \u{1F441}\uFE0F\\n          </button>\\n        </div>\\n      </div>\\n\\n      <!-- Submit Button -->\\n      <button type=\\"submit\\" class=\\"btn-submit\\">\\n        <span>Sign In</span>\\n        <span>\u2192</span>\\n      </button>\\n\\n      <!-- Minimal 1-Line Quick Access -->\\n      <div class=\\"quick-access-bar\\">\\n        <div class=\\"quick-access-info\\">\\n          <span>Demo:</span>\\n          <code>admin</code>\\n          <span>/</span>\\n          <code>govtexamzone@2026</code>\\n        </div>\\n        <button type=\\"button\\" class=\\"btn-autofill\\" id=\\"quickFillBtn\\" title=\\"Fill credentials & login\\">\\n          \u26A1 Auto-Fill\\n        </button>\\n      </div>\\n    </form>\\n\\n    <!-- Footer Links -->\\n    <div class=\\"card-footer\\">\\n      <a href=\\"")
-    ; __append(escapeFn( (typeof publicBase !== 'undefined' ? publicBase : '') ))
-    ; __append("/\\">\u2190 Return to Homepage</a>\\n      <div class=\\"security-note\\">\\n        <span>\u{1F512} 256-Bit SSL Encrypted \u2022 D1 &amp; R2 Protected</span>\\n      </div>\\n    </div>\\n\\n  </div>\\n</div>\\n\\n<script>\\n  // Toggle password visibility\\n  const pwdInput = document.getElementById('password');\\n  const pwdToggle = document.getElementById('pwdToggle');\\n  if (pwdInput && pwdToggle) {\\n    pwdToggle.addEventListener('click', () => {\\n      if (pwdInput.type === 'password') {\\n        pwdInput.type = 'text';\\n        pwdToggle.textContent = '\u{1F512}';\\n      } else {\\n        pwdInput.type = 'password';\\n        pwdToggle.textContent = '\u{1F441}\uFE0F';\\n      }\\n    });\\n  }\\n\\n  // 1-Click Auto Fill & Submit\\n  const quickFillBtn = document.getElementById('quickFillBtn');\\n  const userField = document.getElementById('username');\\n  const form = document.getElementById('adminLoginForm');\\n  if (quickFillBtn && userField && pwdInput && form) {\\n    quickFillBtn.addEventListener('click', () => {\\n      userField.value = 'admin';\\n      pwdInput.value = 'govtexamzone@2026';\\n      form.submit();\\n    });\\n  }\\n</script>\\n\\n</body>\\n</html>\\n")
+    ; __append("/login\\" method=\\"POST\\">\\n      \\n      <!-- Username or Email -->\\n      <div class=\\"form-group\\">\\n        <label for=\\"username\\">Username or Email</label>\\n        <div class=\\"input-box\\">\\n          <svg viewBox=\\"0 0 24 24\\"><path d=\\"M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z\\"/></svg>\\n          <input \\n            type=\\"text\\" \\n            id=\\"username\\" \\n            name=\\"username\\" \\n            class=\\"input-control\\" \\n            placeholder=\\"Enter admin username or email\\" \\n            required \\n            autofocus \\n            autocomplete=\\"username\\"\\n            spellcheck=\\"false\\"\\n          >\\n        </div>\\n      </div>\\n\\n      <!-- Password -->\\n      <div class=\\"form-group\\">\\n        <label for=\\"password\\">Password</label>\\n        <div class=\\"input-box pwd\\">\\n          <svg viewBox=\\"0 0 24 24\\"><path d=\\"M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z\\"/></svg>\\n          <input \\n            type=\\"password\\" \\n            id=\\"password\\" \\n            name=\\"password\\" \\n            class=\\"input-control\\" \\n            placeholder=\\"\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\\" \\n            required \\n            autocomplete=\\"current-password\\"\\n          >\\n          <button type=\\"button\\" class=\\"btn-toggle-pwd\\" id=\\"pwdToggle\\" title=\\"Toggle password visibility\\">\\n            \u{1F441}\uFE0F\\n          </button>\\n        </div>\\n      </div>\\n\\n      <!-- Submit Button -->\\n      <button type=\\"submit\\" class=\\"btn-submit\\">\\n        <span>Sign In</span>\\n        <span>\u2192</span>\\n      </button>\\n    </form>\\n\\n  </div>\\n</div>\\n\\n<script>\\n  // Toggle password visibility\\n  const pwdInput = document.getElementById('password');\\n  const pwdToggle = document.getElementById('pwdToggle');\\n  if (pwdInput && pwdToggle) {\\n    pwdToggle.addEventListener('click', () => {\\n      if (pwdInput.type === 'password') {\\n        pwdInput.type = 'text';\\n        pwdToggle.textContent = '\u{1F512}';\\n      } else {\\n        pwdInput.type = 'password';\\n        pwdToggle.textContent = '\u{1F441}\uFE0F';\\n      }\\n    });\\n  }\\n</script>\\n\\n</body>\\n</html>\\n")
   }
   return __output;
 `,
@@ -78506,9 +78686,7 @@ var require_templateEngine = __commonJS({
     ;  } 
     ; __append("\\n\\n    <!-- Sign In Form -->\\n    <form id=\\"adminLoginForm\\" action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
-    ; __append("/login\\" method=\\"POST\\">\\n      \\n      <!-- Username -->\\n      <div class=\\"form-group\\">\\n        <label for=\\"username\\">Username</label>\\n        <div class=\\"input-box\\">\\n          <svg viewBox=\\"0 0 24 24\\"><path d=\\"M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z\\"/></svg>\\n          <input \\n            type=\\"text\\" \\n            id=\\"username\\" \\n            name=\\"username\\" \\n            class=\\"input-control\\" \\n            placeholder=\\"admin\\" \\n            required \\n            autofocus \\n            autocomplete=\\"username\\"\\n            spellcheck=\\"false\\"\\n          >\\n        </div>\\n      </div>\\n\\n      <!-- Password -->\\n      <div class=\\"form-group\\">\\n        <label for=\\"password\\">Password</label>\\n        <div class=\\"input-box pwd\\">\\n          <svg viewBox=\\"0 0 24 24\\"><path d=\\"M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z\\"/></svg>\\n          <input \\n            type=\\"password\\" \\n            id=\\"password\\" \\n            name=\\"password\\" \\n            class=\\"input-control\\" \\n            placeholder=\\"\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\\" \\n            required \\n            autocomplete=\\"current-password\\"\\n          >\\n          <button type=\\"button\\" class=\\"btn-toggle-pwd\\" id=\\"pwdToggle\\" title=\\"Toggle password visibility\\">\\n            \u{1F441}\uFE0F\\n          </button>\\n        </div>\\n      </div>\\n\\n      <!-- Submit Button -->\\n      <button type=\\"submit\\" class=\\"btn-submit\\">\\n        <span>Sign In</span>\\n        <span>\u2192</span>\\n      </button>\\n\\n      <!-- Minimal 1-Line Quick Access -->\\n      <div class=\\"quick-access-bar\\">\\n        <div class=\\"quick-access-info\\">\\n          <span>Demo:</span>\\n          <code>admin</code>\\n          <span>/</span>\\n          <code>govtexamzone@2026</code>\\n        </div>\\n        <button type=\\"button\\" class=\\"btn-autofill\\" id=\\"quickFillBtn\\" title=\\"Fill credentials & login\\">\\n          \u26A1 Auto-Fill\\n        </button>\\n      </div>\\n    </form>\\n\\n    <!-- Footer Links -->\\n    <div class=\\"card-footer\\">\\n      <a href=\\"")
-    ; __append(escapeFn( (typeof publicBase !== 'undefined' ? publicBase : '') ))
-    ; __append("/\\">\u2190 Return to Homepage</a>\\n      <div class=\\"security-note\\">\\n        <span>\u{1F512} 256-Bit SSL Encrypted \u2022 D1 &amp; R2 Protected</span>\\n      </div>\\n    </div>\\n\\n  </div>\\n</div>\\n\\n<script>\\n  // Toggle password visibility\\n  const pwdInput = document.getElementById('password');\\n  const pwdToggle = document.getElementById('pwdToggle');\\n  if (pwdInput && pwdToggle) {\\n    pwdToggle.addEventListener('click', () => {\\n      if (pwdInput.type === 'password') {\\n        pwdInput.type = 'text';\\n        pwdToggle.textContent = '\u{1F512}';\\n      } else {\\n        pwdInput.type = 'password';\\n        pwdToggle.textContent = '\u{1F441}\uFE0F';\\n      }\\n    });\\n  }\\n\\n  // 1-Click Auto Fill & Submit\\n  const quickFillBtn = document.getElementById('quickFillBtn');\\n  const userField = document.getElementById('username');\\n  const form = document.getElementById('adminLoginForm');\\n  if (quickFillBtn && userField && pwdInput && form) {\\n    quickFillBtn.addEventListener('click', () => {\\n      userField.value = 'admin';\\n      pwdInput.value = 'govtexamzone@2026';\\n      form.submit();\\n    });\\n  }\\n</script>\\n\\n</body>\\n</html>\\n")
+    ; __append("/login\\" method=\\"POST\\">\\n      \\n      <!-- Username or Email -->\\n      <div class=\\"form-group\\">\\n        <label for=\\"username\\">Username or Email</label>\\n        <div class=\\"input-box\\">\\n          <svg viewBox=\\"0 0 24 24\\"><path d=\\"M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z\\"/></svg>\\n          <input \\n            type=\\"text\\" \\n            id=\\"username\\" \\n            name=\\"username\\" \\n            class=\\"input-control\\" \\n            placeholder=\\"Enter admin username or email\\" \\n            required \\n            autofocus \\n            autocomplete=\\"username\\"\\n            spellcheck=\\"false\\"\\n          >\\n        </div>\\n      </div>\\n\\n      <!-- Password -->\\n      <div class=\\"form-group\\">\\n        <label for=\\"password\\">Password</label>\\n        <div class=\\"input-box pwd\\">\\n          <svg viewBox=\\"0 0 24 24\\"><path d=\\"M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z\\"/></svg>\\n          <input \\n            type=\\"password\\" \\n            id=\\"password\\" \\n            name=\\"password\\" \\n            class=\\"input-control\\" \\n            placeholder=\\"\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\\" \\n            required \\n            autocomplete=\\"current-password\\"\\n          >\\n          <button type=\\"button\\" class=\\"btn-toggle-pwd\\" id=\\"pwdToggle\\" title=\\"Toggle password visibility\\">\\n            \u{1F441}\uFE0F\\n          </button>\\n        </div>\\n      </div>\\n\\n      <!-- Submit Button -->\\n      <button type=\\"submit\\" class=\\"btn-submit\\">\\n        <span>Sign In</span>\\n        <span>\u2192</span>\\n      </button>\\n    </form>\\n\\n  </div>\\n</div>\\n\\n<script>\\n  // Toggle password visibility\\n  const pwdInput = document.getElementById('password');\\n  const pwdToggle = document.getElementById('pwdToggle');\\n  if (pwdInput && pwdToggle) {\\n    pwdToggle.addEventListener('click', () => {\\n      if (pwdInput.type === 'password') {\\n        pwdInput.type = 'text';\\n        pwdToggle.textContent = '\u{1F512}';\\n      } else {\\n        pwdInput.type = 'password';\\n        pwdToggle.textContent = '\u{1F441}\uFE0F';\\n      }\\n    });\\n  }\\n</script>\\n\\n</body>\\n</html>\\n")
   }
   return __output;
 `,
@@ -79413,7 +79591,7 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( settings.notice_banner_url || '' ))
     ; __append("\\" \\n            placeholder=\\"e.g. /post/ssc-cgl-2026-online-form\\"\\n          >\\n          <small class=\\"field-hint\\">Clicking the alert banner directs users here.</small>\\n        </div>\\n      </div>\\n    </div>\\n\\n\\n    <!-- 6. Google AdSense & Monetization -->\\n    <div id=\\"section-adsense\\" class=\\"settings-group-card\\">\\n      <div class=\\"settings-group-header\\">\\n        <span class=\\"settings-group-icon\\">\u{1F4B0}</span>\\n        <div>\\n          <h3 class=\\"settings-group-title\\">6. Google AdSense &amp; Monetization</h3>\\n          <p class=\\"settings-group-desc\\">Manage publisher client IDs and custom advertisement code slots.</p>\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label for=\\"adsense_client_id\\">Google AdSense Publisher ID</label>\\n          <input \\n            type=\\"text\\" \\n            id=\\"adsense_client_id\\" \\n            name=\\"adsense_client_id\\" \\n            class=\\"form-control\\" \\n            value=\\"")
     ; __append(escapeFn( settings.adsense_client_id || '' ))
-    ; __append("\\" \\n            placeholder=\\"e.g. ca-pub-XXXXXXXXXXXXXXXX\\"\\n          >\\n          <small class=\\"field-hint\\">Automatically injects the official AdSense script tag in the page head.</small>\\n        </div>\\n\\n        <div class=\\"form-group\\" style=\\"max-width: 220px;\\">\\n          <label for=\\"ads_active\\">Site-Wide Ads Status</label>\\n          <select id=\\"ads_active\\" name=\\"ads_active\\" class=\\"form-control\\">\\n            <option value=\\"1\\" ")
+    ; __append("\\" \\n            placeholder=\\"e.g. ca-pub-XXXXXXXXXXXXXXXX\\"\\n          >\\n          <small class=\\"field-hint\\">Automatically injects the official AdSense meta/script tag in the page head and enables <code>/ads.txt</code>.</small>\\n        </div>\\n\\n        <div class=\\"form-group\\" style=\\"max-width: 220px;\\">\\n          <label for=\\"ads_active\\">Site-Wide Ads Status</label>\\n          <select id=\\"ads_active\\" name=\\"ads_active\\" class=\\"form-control\\">\\n            <option value=\\"1\\" ")
     ; __append(escapeFn( (settings.ads_active !== '0') ? 'selected' : '' ))
     ; __append(">Active (Show Ads)</option>\\n            <option value=\\"0\\" ")
     ; __append(escapeFn( (settings.ads_active === '0') ? 'selected' : '' ))
@@ -79578,7 +79756,7 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( settings.notice_banner_url || '' ))
     ; __append("\\" \\n            placeholder=\\"e.g. /post/ssc-cgl-2026-online-form\\"\\n          >\\n          <small class=\\"field-hint\\">Clicking the alert banner directs users here.</small>\\n        </div>\\n      </div>\\n    </div>\\n\\n\\n    <!-- 6. Google AdSense & Monetization -->\\n    <div id=\\"section-adsense\\" class=\\"settings-group-card\\">\\n      <div class=\\"settings-group-header\\">\\n        <span class=\\"settings-group-icon\\">\u{1F4B0}</span>\\n        <div>\\n          <h3 class=\\"settings-group-title\\">6. Google AdSense &amp; Monetization</h3>\\n          <p class=\\"settings-group-desc\\">Manage publisher client IDs and custom advertisement code slots.</p>\\n        </div>\\n      </div>\\n\\n      <div class=\\"form-row\\">\\n        <div class=\\"form-group\\">\\n          <label for=\\"adsense_client_id\\">Google AdSense Publisher ID</label>\\n          <input \\n            type=\\"text\\" \\n            id=\\"adsense_client_id\\" \\n            name=\\"adsense_client_id\\" \\n            class=\\"form-control\\" \\n            value=\\"")
     ; __append(escapeFn( settings.adsense_client_id || '' ))
-    ; __append("\\" \\n            placeholder=\\"e.g. ca-pub-XXXXXXXXXXXXXXXX\\"\\n          >\\n          <small class=\\"field-hint\\">Automatically injects the official AdSense script tag in the page head.</small>\\n        </div>\\n\\n        <div class=\\"form-group\\" style=\\"max-width: 220px;\\">\\n          <label for=\\"ads_active\\">Site-Wide Ads Status</label>\\n          <select id=\\"ads_active\\" name=\\"ads_active\\" class=\\"form-control\\">\\n            <option value=\\"1\\" ")
+    ; __append("\\" \\n            placeholder=\\"e.g. ca-pub-XXXXXXXXXXXXXXXX\\"\\n          >\\n          <small class=\\"field-hint\\">Automatically injects the official AdSense meta/script tag in the page head and enables <code>/ads.txt</code>.</small>\\n        </div>\\n\\n        <div class=\\"form-group\\" style=\\"max-width: 220px;\\">\\n          <label for=\\"ads_active\\">Site-Wide Ads Status</label>\\n          <select id=\\"ads_active\\" name=\\"ads_active\\" class=\\"form-control\\">\\n            <option value=\\"1\\" ")
     ; __append(escapeFn( (settings.ads_active !== '0') ? 'selected' : '' ))
     ; __append(">Active (Show Ads)</option>\\n            <option value=\\"0\\" ")
     ; __append(escapeFn( (settings.ads_active === '0') ? 'selected' : '' ))
@@ -79835,7 +80013,7 @@ var require_templateEngine = __commonJS({
     ;  } 
     ; __append("\\n\\n      <form action=\\"/author-portal/login\\" method=\\"POST\\" id=\\"authorLoginForm\\">\\n        <input type=\\"hidden\\" name=\\"returnUrl\\" value=\\"")
     ; __append(escapeFn( returnUrl ))
-    ; __append("\\">\\n\\n        <div class=\\"form-group\\">\\n          <label for=\\"identifier\\" class=\\"form-label\\">Author Email or Slug Username</label>\\n          <div class=\\"input-wrap\\">\\n            <input \\n              type=\\"text\\" \\n              id=\\"identifier\\" \\n              name=\\"identifier\\" \\n              class=\\"form-input\\" \\n              placeholder=\\"e.g. editor@govtexamzone.com or editorial-team\\" \\n              required\\n              autocomplete=\\"username\\"\\n              autofocus\\n            >\\n          </div>\\n        </div>\\n\\n        <div class=\\"form-group\\">\\n          <label for=\\"password\\" class=\\"form-label\\">Password</label>\\n          <div class=\\"input-wrap\\">\\n            <input \\n              type=\\"password\\" \\n              id=\\"password\\" \\n              name=\\"password\\" \\n              class=\\"form-input\\" \\n              placeholder=\\"Enter your author password\\" \\n              required\\n              autocomplete=\\"current-password\\"\\n            >\\n            <button type=\\"button\\" class=\\"password-toggle-btn\\" id=\\"togglePasswordBtn\\" aria-label=\\"Toggle password visibility\\">\u{1F441}\uFE0F</button>\\n          </div>\\n        </div>\\n\\n        <button type=\\"submit\\" class=\\"btn-submit\\">\\n          <span>\u{1F680} Sign In to Author Portal</span>\\n        </button>\\n      </form>\\n\\n      <!-- Quick 1-Click Fill Chips -->\\n      <div class=\\"quick-logins-box\\">\\n        <div class=\\"quick-title\\">\\n          <span>\u26A1 Quick 1-Click Demo Logins</span>\\n          <span style=\\"font-size: 11px; text-transform: none; color: #64748b;\\">Click to populate</span>\\n        </div>\\n        <div class=\\"quick-chips-wrap\\">\\n          <button type=\\"button\\" class=\\"author-chip-btn\\" onclick=\\"fillAuthor('editor@govtexamzone.com', 'editor@2026')\\">\\n            <div>\\n              <b style=\\"color: #60a5fa;\\">\u{1F6E1}\uFE0F Mangal (Senior Editor Lead)</b>\\n              <div style=\\"font-size: 11px; color: #94a3b8;\\">editor@govtexamzone.com</div>\\n            </div>\\n            <span style=\\"background: rgba(37,99,235,0.2); color: #93c5fd; font-size: 11px; padding: 2px 7px; border-radius: 4px;\\">Fill Login</span>\\n          </button>\\n        </div>\\n      </div>\\n\\n      <div class=\\"portal-footer-links\\">\\n        <a href=\\"/\\">\u2190 Main Website</a>\\n        <span>\u2022</span>\\n        <a href=\\"/admin/login\\">Super Admin Desk</a>\\n      </div>\\n    </div>\\n  </div>\\n\\n  <script>\\n    const passInput = document.getElementById('password');\\n    const toggleBtn = document.getElementById('togglePasswordBtn');\\n    if (toggleBtn && passInput) {\\n      toggleBtn.addEventListener('click', () => {\\n        if (passInput.type === 'password') {\\n          passInput.type = 'text';\\n          toggleBtn.textContent = '\u{1F648}';\\n        } else {\\n          passInput.type = 'password';\\n          toggleBtn.textContent = '\u{1F441}\uFE0F';\\n        }\\n      });\\n    }\\n\\n    function fillAuthor(email, pass) {\\n      document.getElementById('identifier').value = email;\\n      document.getElementById('password').value = pass;\\n    }\\n  </script>\\n</body>\\n</html>\\n")
+    ; __append("\\">\\n\\n        <div class=\\"form-group\\">\\n          <label for=\\"identifier\\" class=\\"form-label\\">Author Email or Slug Username</label>\\n          <div class=\\"input-wrap\\">\\n            <input \\n              type=\\"text\\" \\n              id=\\"identifier\\" \\n              name=\\"identifier\\" \\n              class=\\"form-input\\" \\n              placeholder=\\"Enter your email or username\\" \\n              required\\n              autocomplete=\\"username\\"\\n              autofocus\\n            >\\n          </div>\\n        </div>\\n\\n        <div class=\\"form-group\\">\\n          <label for=\\"password\\" class=\\"form-label\\">Password</label>\\n          <div class=\\"input-wrap\\">\\n            <input \\n              type=\\"password\\" \\n              id=\\"password\\" \\n              name=\\"password\\" \\n              class=\\"form-input\\" \\n              placeholder=\\"Enter your author password\\" \\n              required\\n              autocomplete=\\"current-password\\"\\n            >\\n            <button type=\\"button\\" class=\\"password-toggle-btn\\" id=\\"togglePasswordBtn\\" aria-label=\\"Toggle password visibility\\">\u{1F441}\uFE0F</button>\\n          </div>\\n        </div>\\n\\n        <button type=\\"submit\\" class=\\"btn-submit\\">\\n          <span>\u{1F680} Sign In to Author Portal</span>\\n        </button>\\n      </form>\\n\\n      <div class=\\"portal-footer-links\\">\\n        <a href=\\"/\\">\u2190 Main Website</a>\\n        <span>\u2022</span>\\n        <a href=\\"/admin/login\\">Super Admin Desk</a>\\n      </div>\\n    </div>\\n  </div>\\n\\n  <script>\\n    const passInput = document.getElementById('password');\\n    const toggleBtn = document.getElementById('togglePasswordBtn');\\n    if (toggleBtn && passInput) {\\n      toggleBtn.addEventListener('click', () => {\\n        if (passInput.type === 'password') {\\n          passInput.type = 'text';\\n          toggleBtn.textContent = '\u{1F648}';\\n        } else {\\n          passInput.type = 'password';\\n          toggleBtn.textContent = '\u{1F441}\uFE0F';\\n        }\\n      });\\n    }\\n  </script>\\n</body>\\n</html>\\n")
   }
   return __output;
 `,
@@ -79860,7 +80038,7 @@ var require_templateEngine = __commonJS({
     ;  } 
     ; __append("\\n\\n      <form action=\\"/author-portal/login\\" method=\\"POST\\" id=\\"authorLoginForm\\">\\n        <input type=\\"hidden\\" name=\\"returnUrl\\" value=\\"")
     ; __append(escapeFn( returnUrl ))
-    ; __append("\\">\\n\\n        <div class=\\"form-group\\">\\n          <label for=\\"identifier\\" class=\\"form-label\\">Author Email or Slug Username</label>\\n          <div class=\\"input-wrap\\">\\n            <input \\n              type=\\"text\\" \\n              id=\\"identifier\\" \\n              name=\\"identifier\\" \\n              class=\\"form-input\\" \\n              placeholder=\\"e.g. editor@govtexamzone.com or editorial-team\\" \\n              required\\n              autocomplete=\\"username\\"\\n              autofocus\\n            >\\n          </div>\\n        </div>\\n\\n        <div class=\\"form-group\\">\\n          <label for=\\"password\\" class=\\"form-label\\">Password</label>\\n          <div class=\\"input-wrap\\">\\n            <input \\n              type=\\"password\\" \\n              id=\\"password\\" \\n              name=\\"password\\" \\n              class=\\"form-input\\" \\n              placeholder=\\"Enter your author password\\" \\n              required\\n              autocomplete=\\"current-password\\"\\n            >\\n            <button type=\\"button\\" class=\\"password-toggle-btn\\" id=\\"togglePasswordBtn\\" aria-label=\\"Toggle password visibility\\">\u{1F441}\uFE0F</button>\\n          </div>\\n        </div>\\n\\n        <button type=\\"submit\\" class=\\"btn-submit\\">\\n          <span>\u{1F680} Sign In to Author Portal</span>\\n        </button>\\n      </form>\\n\\n      <!-- Quick 1-Click Fill Chips -->\\n      <div class=\\"quick-logins-box\\">\\n        <div class=\\"quick-title\\">\\n          <span>\u26A1 Quick 1-Click Demo Logins</span>\\n          <span style=\\"font-size: 11px; text-transform: none; color: #64748b;\\">Click to populate</span>\\n        </div>\\n        <div class=\\"quick-chips-wrap\\">\\n          <button type=\\"button\\" class=\\"author-chip-btn\\" onclick=\\"fillAuthor('editor@govtexamzone.com', 'editor@2026')\\">\\n            <div>\\n              <b style=\\"color: #60a5fa;\\">\u{1F6E1}\uFE0F Mangal (Senior Editor Lead)</b>\\n              <div style=\\"font-size: 11px; color: #94a3b8;\\">editor@govtexamzone.com</div>\\n            </div>\\n            <span style=\\"background: rgba(37,99,235,0.2); color: #93c5fd; font-size: 11px; padding: 2px 7px; border-radius: 4px;\\">Fill Login</span>\\n          </button>\\n        </div>\\n      </div>\\n\\n      <div class=\\"portal-footer-links\\">\\n        <a href=\\"/\\">\u2190 Main Website</a>\\n        <span>\u2022</span>\\n        <a href=\\"/admin/login\\">Super Admin Desk</a>\\n      </div>\\n    </div>\\n  </div>\\n\\n  <script>\\n    const passInput = document.getElementById('password');\\n    const toggleBtn = document.getElementById('togglePasswordBtn');\\n    if (toggleBtn && passInput) {\\n      toggleBtn.addEventListener('click', () => {\\n        if (passInput.type === 'password') {\\n          passInput.type = 'text';\\n          toggleBtn.textContent = '\u{1F648}';\\n        } else {\\n          passInput.type = 'password';\\n          toggleBtn.textContent = '\u{1F441}\uFE0F';\\n        }\\n      });\\n    }\\n\\n    function fillAuthor(email, pass) {\\n      document.getElementById('identifier').value = email;\\n      document.getElementById('password').value = pass;\\n    }\\n  </script>\\n</body>\\n</html>\\n")
+    ; __append("\\">\\n\\n        <div class=\\"form-group\\">\\n          <label for=\\"identifier\\" class=\\"form-label\\">Author Email or Slug Username</label>\\n          <div class=\\"input-wrap\\">\\n            <input \\n              type=\\"text\\" \\n              id=\\"identifier\\" \\n              name=\\"identifier\\" \\n              class=\\"form-input\\" \\n              placeholder=\\"Enter your email or username\\" \\n              required\\n              autocomplete=\\"username\\"\\n              autofocus\\n            >\\n          </div>\\n        </div>\\n\\n        <div class=\\"form-group\\">\\n          <label for=\\"password\\" class=\\"form-label\\">Password</label>\\n          <div class=\\"input-wrap\\">\\n            <input \\n              type=\\"password\\" \\n              id=\\"password\\" \\n              name=\\"password\\" \\n              class=\\"form-input\\" \\n              placeholder=\\"Enter your author password\\" \\n              required\\n              autocomplete=\\"current-password\\"\\n            >\\n            <button type=\\"button\\" class=\\"password-toggle-btn\\" id=\\"togglePasswordBtn\\" aria-label=\\"Toggle password visibility\\">\u{1F441}\uFE0F</button>\\n          </div>\\n        </div>\\n\\n        <button type=\\"submit\\" class=\\"btn-submit\\">\\n          <span>\u{1F680} Sign In to Author Portal</span>\\n        </button>\\n      </form>\\n\\n      <div class=\\"portal-footer-links\\">\\n        <a href=\\"/\\">\u2190 Main Website</a>\\n        <span>\u2022</span>\\n        <a href=\\"/admin/login\\">Super Admin Desk</a>\\n      </div>\\n    </div>\\n  </div>\\n\\n  <script>\\n    const passInput = document.getElementById('password');\\n    const toggleBtn = document.getElementById('togglePasswordBtn');\\n    if (toggleBtn && passInput) {\\n      toggleBtn.addEventListener('click', () => {\\n        if (passInput.type === 'password') {\\n          passInput.type = 'text';\\n          toggleBtn.textContent = '\u{1F648}';\\n        } else {\\n          passInput.type = 'password';\\n          toggleBtn.textContent = '\u{1F441}\uFE0F';\\n        }\\n      });\\n    }\\n  </script>\\n</body>\\n</html>\\n")
   }
   return __output;
 `,
@@ -80867,16 +81045,20 @@ var require_templateEngine = __commonJS({
     ; __append("\\" style=\\"font-weight: bold; color: var(--link-blue); font-size: 14.5px;\\">\\n                ")
     ; __append(escapeFn( post.title ))
     ; __append("\\n              </a>\\n              ")
+    ;  if (categorySlug !== 'syllabus') { 
+    ; __append("\\n                ")
     ;  if (post.department) { 
-    ; __append("\\n                <span style=\\"color: #666; font-size: 12.5px;\\"> (")
+    ; __append("\\n                  <span style=\\"color: #666; font-size: 12.5px;\\"> (")
     ; __append(escapeFn( post.department ))
-    ; __append(")</span>\\n              ")
+    ; __append(")</span>\\n                ")
+    ;  } 
+    ; __append("\\n                ")
+    ;  if (post.last_date) { 
+    ; __append("\\n                  <span class=\\"tag-badge tag-green\\" style=\\"margin-left: 6px;\\">Last Date: ")
+    ; __append(escapeFn( post.last_date ))
+    ; __append("</span>\\n                ")
     ;  } 
     ; __append("\\n              ")
-    ;  if (post.last_date) { 
-    ; __append("\\n                <span class=\\"tag-badge tag-green\\" style=\\"margin-left: 6px;\\">Last Date: ")
-    ; __append(escapeFn( post.last_date ))
-    ; __append("</span>\\n              ")
     ;  } 
     ; __append("\\n            </div>\\n          </li>\\n        ")
     ;  }) 
@@ -80957,16 +81139,20 @@ var require_templateEngine = __commonJS({
     ; __append("\\" style=\\"font-weight: bold; color: var(--link-blue); font-size: 14.5px;\\">\\n                ")
     ; __append(escapeFn( post.title ))
     ; __append("\\n              </a>\\n              ")
+    ;  if (categorySlug !== 'syllabus') { 
+    ; __append("\\n                ")
     ;  if (post.department) { 
-    ; __append("\\n                <span style=\\"color: #666; font-size: 12.5px;\\"> (")
+    ; __append("\\n                  <span style=\\"color: #666; font-size: 12.5px;\\"> (")
     ; __append(escapeFn( post.department ))
-    ; __append(")</span>\\n              ")
+    ; __append(")</span>\\n                ")
+    ;  } 
+    ; __append("\\n                ")
+    ;  if (post.last_date) { 
+    ; __append("\\n                  <span class=\\"tag-badge tag-green\\" style=\\"margin-left: 6px;\\">Last Date: ")
+    ; __append(escapeFn( post.last_date ))
+    ; __append("</span>\\n                ")
     ;  } 
     ; __append("\\n              ")
-    ;  if (post.last_date) { 
-    ; __append("\\n                <span class=\\"tag-badge tag-green\\" style=\\"margin-left: 6px;\\">Last Date: ")
-    ; __append(escapeFn( post.last_date ))
-    ; __append("</span>\\n              ")
     ;  } 
     ; __append("\\n            </div>\\n          </li>\\n        ")
     ;  }) 
@@ -81114,53 +81300,113 @@ var require_templateEngine = __commonJS({
     ; __append( include('../partials/header') )
     ; __append("\\n")
     ; __append( include('../partials/subheader') )
-    ; __append("\\n\\n<!-- Schema.org JSON-LD Structured Data for Google Job Indexing -->\\n<script type=\\"application/ld+json\\">\\n{\\n  \\"@context\\": \\"https://schema.org\\",\\n  \\"@type\\": \\"JobPosting\\",\\n  \\"title\\": \\"")
-    ; __append(escapeFn( post.title.replace(/"/g, '\\\\"') ))
-    ; __append("\\",\\n  \\"description\\": \\"")
-    ; __append(escapeFn( (post.short_desc || post.title).replace(/"/g, '\\\\"') ))
-    ; __append("\\",\\n  \\"datePosted\\": \\"")
-    ; __append(escapeFn( post.created_at ? new Date(post.created_at).toISOString() : new Date().toISOString() ))
-    ; __append("\\",\\n  ")
-    ;  
-    let validDate = new Date(new Date().getFullYear() + 1, 11, 31, 23, 59, 59).toISOString();
-    if (post.last_date) {
-      try {
-        const parsed = new Date(post.last_date);
-        if (!isNaN(parsed.getTime())) {
-          validDate = parsed.toISOString();
-        }
-      } catch(e) {}
-    }
-  
-    ; __append("\\n  \\"validThrough\\": \\"")
-    ; __append(escapeFn( validDate ))
-    ; __append("\\",\\n  \\"hiringOrganization\\": {\\n    \\"@type\\": \\"Organization\\",\\n    \\"name\\": \\"")
-    ; __append(escapeFn( (post.department || 'Government Recruitment Board').replace(/"/g, '\\\\"') ))
-    ; __append("\\",\\n    \\"sameAs\\": \\"")
-    ; __append(escapeFn( post.official_website_url || ((typeof settings !== 'undefined' && settings.site_domain) ? (settings.site_domain.startsWith('http') ? settings.site_domain : 'https://' + settings.site_domain) : 'https://govtexamzone.com') 
-))
-    ; __append("\\"\\n  },\\n  \\"author\\": {\\n    \\"@type\\": \\"Organization\\",\\n    \\"name\\": ")
-    ; __append( JSON.stringify((typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone') )
-    ; __append(",\\n    \\"url\\": ")
-    ; __append( JSON.stringify(((typeof settings !== 'undefined' && settings.site_domain) ? (settings.site_domain.startsWith('http') ? settings.site_domain : 'https://' + settings.site_domain) : 'https://govtexamzone.com')) 
-)
-    ; __append("\\n  },\\n  \\"jobLocation\\": {\\n    \\"@type\\": \\"Place\\",\\n    \\"address\\": {\\n      \\"@type\\": \\"PostalAddress\\",\\n      \\"addressCountry\\": \\"IN\\"\\n    }\\n  },\\n  \\"employmentType\\": \\"FULL_TIME\\"\\n}\\n</script>\\n\\n<!-- Schema.org JSON-LD BreadcrumbList -->\\n<script type=\\"application/ld+json\\">\\n")
+    ; __append("\\n\\n<!-- Schema.org JSON-LD Structured Data for Google Indexing -->\\n")
     ; 
-  const detailDomain = (typeof settings !== 'undefined' && settings.site_domain) 
+  const detailDomain = (typeof settings !== 'undefined' && settings.site_domain)
     ? (settings.site_domain.startsWith('http') ? settings.site_domain.replace(/\\/$/, '') : 'https://' + settings.site_domain.replace(/\\/$/, ''))
     : 'https://govtexamzone.com';
+  const detailSiteTitle = (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone';
+  const detailPostUrl = detailDomain + '/post/' + post.slug;
+  const detailCleanTitle = post.title || '';
+  const detailCleanDesc = (post.short_desc || post.title || '').replace(/\\s+/g, ' ').trim();
+  const parsedCreated = post.created_at ? new Date(post.created_at) : new Date();
+  const detailDatePosted = isNaN(parsedCreated.getTime()) ? new Date().toISOString() : parsedCreated.toISOString();
+  const parsedUpdated = post.updated_at ? new Date(post.updated_at) : parsedCreated;
+  const detailDateModified = isNaN(parsedUpdated.getTime()) ? detailDatePosted : parsedUpdated.toISOString();
+  const detailPostImage = (post.thumbnail && post.thumbnail.trim())
+    ? (post.thumbnail.trim().startsWith('http') ? post.thumbnail.trim() : detailDomain + post.thumbnail.trim())
+    : detailDomain + '/images/gez-logo.svg';
 
-    ; __append("\\n{\\n  \\"@context\\": \\"https://schema.org\\",\\n  \\"@type\\": \\"BreadcrumbList\\",\\n  \\"itemListElement\\": [\\n    {\\n      \\"@type\\": \\"ListItem\\",\\n      \\"position\\": 1,\\n      \\"name\\": \\"Home\\",\\n      \\"item\\": \\"")
-    ; __append(escapeFn( detailDomain ))
-    ; __append("\\"\\n    },\\n    {\\n      \\"@type\\": \\"ListItem\\",\\n      \\"position\\": 2,\\n      \\"name\\": \\"")
-    ; __append(escapeFn( (catInfo.name || post.category).replace(/"/g, '\\\\"') ))
-    ; __append("\\",\\n      \\"item\\": \\"")
-    ; __append(escapeFn( detailDomain ))
-    ; __append("/category/")
-    ; __append(escapeFn( post.category ))
-    ; __append("\\"\\n    },\\n    {\\n      \\"@type\\": \\"ListItem\\",\\n      \\"position\\": 3,\\n      \\"name\\": \\"")
-    ; __append(escapeFn( post.title.replace(/"/g, '\\\\"') ))
-    ; __append("\\"\\n    }\\n  ]\\n}\\n</script>\\n\\n")
+  let validDate = new Date(new Date().getFullYear() + 1, 11, 31, 23, 59, 59).toISOString();
+  if (post.last_date) {
+    try {
+      const parsed = new Date(post.last_date);
+      if (!isNaN(parsed.getTime())) {
+        validDate = parsed.toISOString();
+      }
+    } catch (e) {}
+  }
+
+  const primarySchema = (post.category === 'latest-jobs')
+    ? {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": detailCleanTitle,
+        "description": detailCleanDesc,
+        "datePosted": detailDatePosted,
+        "validThrough": validDate,
+        "url": detailPostUrl,
+        "hiringOrganization": {
+          "@type": "Organization",
+          "name": post.department || 'Government Recruitment Board',
+          "sameAs": post.official_website_url || detailDomain
+        },
+        "author": {
+          "@type": "Organization",
+          "name": detailSiteTitle,
+          "url": detailDomain
+        },
+        "jobLocation": {
+          "@type": "Place",
+          "address": {
+            "@type": "PostalAddress",
+            "addressCountry": "IN"
+          }
+        },
+        "employmentType": "FULL_TIME"
+      }
+    : {
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        "headline": detailCleanTitle.slice(0, 110),
+        "description": detailCleanDesc,
+        "image": [detailPostImage],
+        "datePublished": detailDatePosted,
+        "dateModified": detailDateModified,
+        "author": {
+          "@type": "Person",
+          "name": (typeof author !== 'undefined' && author && author.name) ? author.name : 'Mangal'
+        },
+        "publisher": {
+          "@type": "Organization",
+          "name": detailSiteTitle,
+          "url": detailDomain
+        },
+        "mainEntityOfPage": {
+          "@type": "WebPage",
+          "@id": detailPostUrl
+        }
+      };
+
+  const breadcrumbSchema = {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "Home",
+        "item": detailDomain
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": catInfo.name || post.category,
+        "item": detailDomain + "/category/" + post.category
+      },
+      {
+        "@type": "ListItem",
+        "position": 3,
+        "name": detailCleanTitle
+      }
+    ]
+  };
+
+    ; __append("\\n<script type=\\"application/ld+json\\">\\n")
+    ; __append( JSON.stringify(primarySchema) )
+    ; __append("\\n</script>\\n\\n<!-- Schema.org JSON-LD BreadcrumbList -->\\n<script type=\\"application/ld+json\\">\\n")
+    ; __append( JSON.stringify(breadcrumbSchema) )
+    ; __append("\\n</script>\\n\\n")
     ;  const activeDetailLayout = (typeof settings !== 'undefined' && settings.post_detail_layout === 'blog_2col') ? 'blog_2col' : 'classic'; 
     ; __append("\\n\\n")
     ;  if (typeof isDraftPreview !== 'undefined' && isDraftPreview) { 
@@ -81182,7 +81428,7 @@ var require_templateEngine = __commonJS({
     ;  } 
     ; __append("\\n\\n")
     ;  if (activeDetailLayout === 'blog_2col') { 
-    ; __append("\\n<!-- ============================================================\\n     MODE 2: MODERN 2-COLUMN EDITORIAL BLOG LAYOUT (CBTRank Style)\\n     ============================================================ -->\\n<main class=\\"gez-blog-page-main\\">\\n  <div class=\\"gez-blog-main-container\\">\\n    <div class=\\"gez-blog-layout\\">\\n\\n      <!-- Left Main Article Area -->\\n      <div class=\\"gez-blog-content-area\\">\\n        <article class=\\"gez-article-wrap\\">\\n          <!-- Breadcrumb -->\\n          <div class=\\"detail-breadcrumb\\" style=\\"margin-bottom: 12px;\\">\\n            <a href=\\"/\\">Home</a> \xBB\\n            <a href=\\"/category/")
+    ; __append("\\n<!-- ============================================================\\n     MODE 2: MODERN 2-COLUMN EDITORIAL BLOG LAYOUT (CBTRank Style)\\n     ============================================================ -->\\n<main class=\\"gez-blog-page-main\\">\\n  <div class=\\"gez-blog-main-container\\">\\n    <div class=\\"gez-blog-layout\\">\\n\\n      <!-- Left Main Article Area -->\\n      <div class=\\"gez-blog-content-area\\">\\n        <!--email_off-->\\n        <article class=\\"gez-article-wrap\\">\\n          <!-- Breadcrumb -->\\n          <div class=\\"detail-breadcrumb\\" style=\\"margin-bottom: 12px;\\">\\n            <a href=\\"/\\">Home</a> \xBB\\n            <a href=\\"/category/")
     ; __append(escapeFn( post.category ))
     ; __append("\\">")
     ; __append(escapeFn( catInfo.name ))
@@ -81234,29 +81480,19 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( rel.slug ))
     ; __append("\\" style=\\"font-weight: 700; color: #1d4ed8; font-size: 13.5px; text-decoration: none;\\">")
     ; __append(escapeFn( rel.title ))
-    ; __append("</a>\\n                    ")
-    ;  if (rel.post_date) { 
-    ; __append("\\n                      <span style=\\"font-size: 11.5px; color: #64748b; white-space: nowrap;\\">")
-    ; __append(escapeFn( rel.post_date ))
-    ; __append("</span>\\n                    ")
-    ;  } 
-    ; __append("\\n                  </li>\\n                ")
+    ; __append("</a>\\n                  </li>\\n                ")
     ;  }) 
     ; __append("\\n              </ul>\\n            </div>\\n          ")
     ;  } 
-    ; __append("\\n        </article>\\n      </div>\\n\\n      <!-- Right Sidebar (320px) -->\\n      <aside class=\\"gez-blog-sidebar\\">\\n        <!-- Search Widget -->\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Search</h3>\\n          <form action=\\"/search\\" method=\\"GET\\" class=\\"gez-sidebar-search-form\\">\\n            <input\\n              type=\\"search\\"\\n              name=\\"q\\"\\n              class=\\"gez-sidebar-search-input\\"\\n              placeholder=\\"Search jobs, admit card, results...\\"\\n              required\\n            >\\n            <button type=\\"submit\\" class=\\"gez-sidebar-search-btn\\" aria-label=\\"Submit Search\\">\\n              <svg width=\\"16\\" height=\\"16\\" viewBox=\\"0 0 24 24\\" fill=\\"none\\" stroke=\\"#fff\\" stroke-width=\\"2.2\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\" aria-hidden=\\"true\\">\\n                <circle cx=\\"11\\" cy=\\"11\\" r=\\"8\\"/>\\n                <line x1=\\"21\\" y1=\\"21\\" x2=\\"16.65\\" y2=\\"16.65\\"/>\\n              </svg>\\n            </button>\\n          </form>\\n        </div>\\n\\n        <!-- Recent Posts Widget -->\\n        ")
+    ; __append("\\n        </article>\\n        <!--/email_off-->\\n      </div>\\n\\n      <!-- Right Sidebar (320px) -->\\n      <aside class=\\"gez-blog-sidebar\\">\\n        <!-- Search Widget -->\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Search</h3>\\n          <form action=\\"/search\\" method=\\"GET\\" class=\\"gez-sidebar-search-form\\">\\n            <input\\n              type=\\"search\\"\\n              name=\\"q\\"\\n              class=\\"gez-sidebar-search-input\\"\\n              placeholder=\\"Search jobs, admit card, results...\\"\\n              required\\n            >\\n            <button type=\\"submit\\" class=\\"gez-sidebar-search-btn\\" aria-label=\\"Submit Search\\">\\n              <svg width=\\"16\\" height=\\"16\\" viewBox=\\"0 0 24 24\\" fill=\\"none\\" stroke=\\"#fff\\" stroke-width=\\"2.2\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\" aria-hidden=\\"true\\">\\n                <circle cx=\\"11\\" cy=\\"11\\" r=\\"8\\"/>\\n                <line x1=\\"21\\" y1=\\"21\\" x2=\\"16.65\\" y2=\\"16.65\\"/>\\n              </svg>\\n            </button>\\n          </form>\\n        </div>\\n\\n        <!-- Recent Posts Widget -->\\n        ")
     ;  if (typeof recentPosts !== 'undefined' && recentPosts && recentPosts.length > 0) { 
     ; __append("\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Recent Posts</h3>\\n          <ul class=\\"gez-sidebar-posts-list\\">\\n            ")
     ;  recentPosts.forEach(p => { 
-    ; __append("\\n              <li class=\\"gez-sidebar-post-item\\">\\n                <div class=\\"gez-sidebar-post-badge\\">\\n                  ")
-    ; __append(escapeFn( (categories[p.category] && categories[p.category].name) ? categories[p.category].name : p.category ))
-    ; __append("\\n                </div>\\n                <a href=\\"/post/")
+    ; __append("\\n              <li class=\\"gez-sidebar-post-item\\">\\n                <a href=\\"/post/")
     ; __append(escapeFn( p.slug ))
     ; __append("\\" class=\\"gez-sidebar-post-title\\">")
     ; __append(escapeFn( p.title ))
-    ; __append("</a>\\n                <span class=\\"gez-sidebar-post-date\\">")
-    ; __append(escapeFn( p.post_date || formatDate(p.created_at) ))
-    ; __append("</span>\\n              </li>\\n            ")
+    ; __append("</a>\\n              </li>\\n            ")
     ;  }) 
     ; __append("\\n          </ul>\\n        </div>\\n        ")
     ;  } 
@@ -81264,28 +81500,15 @@ var require_templateEngine = __commonJS({
     ;  if (typeof popularPosts !== 'undefined' && popularPosts && popularPosts.length > 0) { 
     ; __append("\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Popular Posts</h3>\\n          <ul class=\\"gez-sidebar-posts-list\\">\\n            ")
     ;  popularPosts.forEach(p => { 
-    ; __append("\\n              <li class=\\"gez-sidebar-post-item\\">\\n                <div style=\\"display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px;\\">\\n                  <span class=\\"gez-sidebar-post-badge\\" style=\\"margin-bottom: 0;\\">\\n                    ")
-    ; __append(escapeFn( (categories[p.category] && categories[p.category].name) ? categories[p.category].name : p.category ))
-    ; __append("\\n                  </span>\\n                  <span style=\\"font-size: 11px; color: #64748b; font-weight: 600;\\">\u{1F441}\uFE0F ")
-    ; __append(escapeFn( p.views || 0 ))
-    ; __append("</span>\\n                </div>\\n                <a href=\\"/post/")
+    ; __append("\\n              <li class=\\"gez-sidebar-post-item\\">\\n                <a href=\\"/post/")
     ; __append(escapeFn( p.slug ))
     ; __append("\\" class=\\"gez-sidebar-post-title\\">")
     ; __append(escapeFn( p.title ))
-    ; __append("</a>\\n                <span class=\\"gez-sidebar-post-date\\">")
-    ; __append(escapeFn( p.post_date || formatDate(p.created_at) ))
-    ; __append("</span>\\n              </li>\\n            ")
+    ; __append("</a>\\n              </li>\\n            ")
     ;  }) 
     ; __append("\\n          </ul>\\n        </div>\\n        ")
     ;  } 
     ; __append("\\n\\n        <!-- Categories Widget -->\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Categories</h3>\\n          <ul class=\\"gez-sidebar-cat-list\\">\\n            ")
-    ; 
-              const countMap = {};
-              if (typeof categoryCounts !== 'undefined' && Array.isArray(categoryCounts)) {
-                categoryCounts.forEach(c => { countMap[c.category] = c.count; });
-              }
-            
-    ; __append("\\n            ")
     ;  Object.keys(categories).forEach(catKey => { 
     ; __append("\\n              ")
     ;  if (typeof visibleCategories === 'undefined' || visibleCategories[catKey] !== false) { 
@@ -81293,15 +81516,13 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( catKey ))
     ; __append("\\" class=\\"gez-sidebar-cat-link\\">")
     ; __append(escapeFn( categories[catKey].name ))
-    ; __append("</a>\\n                  <span class=\\"gez-sidebar-cat-count\\">")
-    ; __append(escapeFn( countMap[catKey] || 0 ))
-    ; __append("</span>\\n                </li>\\n              ")
+    ; __append("</a>\\n                </li>\\n              ")
     ;  } 
     ; __append("\\n            ")
     ;  }) 
     ; __append("\\n          </ul>\\n        </div>\\n      </aside>\\n\\n    </div>\\n  </div>\\n</main>\\n\\n")
     ;  } else { 
-    ; __append("\\n<!-- ============================================================\\n     MODE 1: CLASSIC SARKARI SINGLE-COLUMN LAYOUT (Default)\\n     ============================================================ -->\\n<main class=\\"container detail-page-container\\">\\n  <article class=\\"post-detail-wrapper\\">\\n    <!-- Breadcrumb -->\\n    <div class=\\"detail-breadcrumb\\">\\n      <a href=\\"/\\">Home</a> \xBB \\n      <a href=\\"/category/")
+    ; __append("\\n<!-- ============================================================\\n     MODE 1: CLASSIC SARKARI SINGLE-COLUMN LAYOUT (Default)\\n     ============================================================ -->\\n<main class=\\"container detail-page-container\\">\\n  <!--email_off-->\\n  <article class=\\"post-detail-wrapper\\">\\n    <!-- Breadcrumb -->\\n    <div class=\\"detail-breadcrumb\\">\\n      <a href=\\"/\\">Home</a> \xBB \\n      <a href=\\"/category/")
     ; __append(escapeFn( post.category ))
     ; __append("\\">")
     ; __append(escapeFn( catInfo.name ))
@@ -81335,17 +81556,11 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( rel.slug ))
     ; __append("\\" style=\\"font-weight: 600;\\">")
     ; __append(escapeFn( rel.title ))
-    ; __append("</a>\\n              ")
-    ;  if (rel.post_date) { 
-    ; __append("\\n                <span style=\\"font-size: 12px; color: #777;\\"> - ")
-    ; __append(escapeFn( rel.post_date ))
-    ; __append("</span>\\n              ")
-    ;  } 
-    ; __append("\\n            </li>\\n          ")
+    ; __append("</a>\\n            </li>\\n          ")
     ;  }) 
     ; __append("\\n        </ul>\\n      </div>\\n    ")
     ;  } 
-    ; __append("\\n  </article>\\n</main>\\n")
+    ; __append("\\n  </article>\\n  <!--/email_off-->\\n</main>\\n")
     ;  } 
     ; __append("\\n\\n")
     ; __append( include('../partials/footer') )
@@ -81359,53 +81574,113 @@ var require_templateEngine = __commonJS({
     ; __append( include('../partials/header') )
     ; __append("\\n")
     ; __append( include('../partials/subheader') )
-    ; __append("\\n\\n<!-- Schema.org JSON-LD Structured Data for Google Job Indexing -->\\n<script type=\\"application/ld+json\\">\\n{\\n  \\"@context\\": \\"https://schema.org\\",\\n  \\"@type\\": \\"JobPosting\\",\\n  \\"title\\": \\"")
-    ; __append(escapeFn( post.title.replace(/"/g, '\\\\"') ))
-    ; __append("\\",\\n  \\"description\\": \\"")
-    ; __append(escapeFn( (post.short_desc || post.title).replace(/"/g, '\\\\"') ))
-    ; __append("\\",\\n  \\"datePosted\\": \\"")
-    ; __append(escapeFn( post.created_at ? new Date(post.created_at).toISOString() : new Date().toISOString() ))
-    ; __append("\\",\\n  ")
-    ;  
-    let validDate = new Date(new Date().getFullYear() + 1, 11, 31, 23, 59, 59).toISOString();
-    if (post.last_date) {
-      try {
-        const parsed = new Date(post.last_date);
-        if (!isNaN(parsed.getTime())) {
-          validDate = parsed.toISOString();
-        }
-      } catch(e) {}
-    }
-  
-    ; __append("\\n  \\"validThrough\\": \\"")
-    ; __append(escapeFn( validDate ))
-    ; __append("\\",\\n  \\"hiringOrganization\\": {\\n    \\"@type\\": \\"Organization\\",\\n    \\"name\\": \\"")
-    ; __append(escapeFn( (post.department || 'Government Recruitment Board').replace(/"/g, '\\\\"') ))
-    ; __append("\\",\\n    \\"sameAs\\": \\"")
-    ; __append(escapeFn( post.official_website_url || ((typeof settings !== 'undefined' && settings.site_domain) ? (settings.site_domain.startsWith('http') ? settings.site_domain : 'https://' + settings.site_domain) : 'https://govtexamzone.com') 
-))
-    ; __append("\\"\\n  },\\n  \\"author\\": {\\n    \\"@type\\": \\"Organization\\",\\n    \\"name\\": ")
-    ; __append( JSON.stringify((typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone') )
-    ; __append(",\\n    \\"url\\": ")
-    ; __append( JSON.stringify(((typeof settings !== 'undefined' && settings.site_domain) ? (settings.site_domain.startsWith('http') ? settings.site_domain : 'https://' + settings.site_domain) : 'https://govtexamzone.com')) 
-)
-    ; __append("\\n  },\\n  \\"jobLocation\\": {\\n    \\"@type\\": \\"Place\\",\\n    \\"address\\": {\\n      \\"@type\\": \\"PostalAddress\\",\\n      \\"addressCountry\\": \\"IN\\"\\n    }\\n  },\\n  \\"employmentType\\": \\"FULL_TIME\\"\\n}\\n</script>\\n\\n<!-- Schema.org JSON-LD BreadcrumbList -->\\n<script type=\\"application/ld+json\\">\\n")
+    ; __append("\\n\\n<!-- Schema.org JSON-LD Structured Data for Google Indexing -->\\n")
     ; 
-  const detailDomain = (typeof settings !== 'undefined' && settings.site_domain) 
+  const detailDomain = (typeof settings !== 'undefined' && settings.site_domain)
     ? (settings.site_domain.startsWith('http') ? settings.site_domain.replace(/\\/$/, '') : 'https://' + settings.site_domain.replace(/\\/$/, ''))
     : 'https://govtexamzone.com';
+  const detailSiteTitle = (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone';
+  const detailPostUrl = detailDomain + '/post/' + post.slug;
+  const detailCleanTitle = post.title || '';
+  const detailCleanDesc = (post.short_desc || post.title || '').replace(/\\s+/g, ' ').trim();
+  const parsedCreated = post.created_at ? new Date(post.created_at) : new Date();
+  const detailDatePosted = isNaN(parsedCreated.getTime()) ? new Date().toISOString() : parsedCreated.toISOString();
+  const parsedUpdated = post.updated_at ? new Date(post.updated_at) : parsedCreated;
+  const detailDateModified = isNaN(parsedUpdated.getTime()) ? detailDatePosted : parsedUpdated.toISOString();
+  const detailPostImage = (post.thumbnail && post.thumbnail.trim())
+    ? (post.thumbnail.trim().startsWith('http') ? post.thumbnail.trim() : detailDomain + post.thumbnail.trim())
+    : detailDomain + '/images/gez-logo.svg';
 
-    ; __append("\\n{\\n  \\"@context\\": \\"https://schema.org\\",\\n  \\"@type\\": \\"BreadcrumbList\\",\\n  \\"itemListElement\\": [\\n    {\\n      \\"@type\\": \\"ListItem\\",\\n      \\"position\\": 1,\\n      \\"name\\": \\"Home\\",\\n      \\"item\\": \\"")
-    ; __append(escapeFn( detailDomain ))
-    ; __append("\\"\\n    },\\n    {\\n      \\"@type\\": \\"ListItem\\",\\n      \\"position\\": 2,\\n      \\"name\\": \\"")
-    ; __append(escapeFn( (catInfo.name || post.category).replace(/"/g, '\\\\"') ))
-    ; __append("\\",\\n      \\"item\\": \\"")
-    ; __append(escapeFn( detailDomain ))
-    ; __append("/category/")
-    ; __append(escapeFn( post.category ))
-    ; __append("\\"\\n    },\\n    {\\n      \\"@type\\": \\"ListItem\\",\\n      \\"position\\": 3,\\n      \\"name\\": \\"")
-    ; __append(escapeFn( post.title.replace(/"/g, '\\\\"') ))
-    ; __append("\\"\\n    }\\n  ]\\n}\\n</script>\\n\\n")
+  let validDate = new Date(new Date().getFullYear() + 1, 11, 31, 23, 59, 59).toISOString();
+  if (post.last_date) {
+    try {
+      const parsed = new Date(post.last_date);
+      if (!isNaN(parsed.getTime())) {
+        validDate = parsed.toISOString();
+      }
+    } catch (e) {}
+  }
+
+  const primarySchema = (post.category === 'latest-jobs')
+    ? {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": detailCleanTitle,
+        "description": detailCleanDesc,
+        "datePosted": detailDatePosted,
+        "validThrough": validDate,
+        "url": detailPostUrl,
+        "hiringOrganization": {
+          "@type": "Organization",
+          "name": post.department || 'Government Recruitment Board',
+          "sameAs": post.official_website_url || detailDomain
+        },
+        "author": {
+          "@type": "Organization",
+          "name": detailSiteTitle,
+          "url": detailDomain
+        },
+        "jobLocation": {
+          "@type": "Place",
+          "address": {
+            "@type": "PostalAddress",
+            "addressCountry": "IN"
+          }
+        },
+        "employmentType": "FULL_TIME"
+      }
+    : {
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        "headline": detailCleanTitle.slice(0, 110),
+        "description": detailCleanDesc,
+        "image": [detailPostImage],
+        "datePublished": detailDatePosted,
+        "dateModified": detailDateModified,
+        "author": {
+          "@type": "Person",
+          "name": (typeof author !== 'undefined' && author && author.name) ? author.name : 'Mangal'
+        },
+        "publisher": {
+          "@type": "Organization",
+          "name": detailSiteTitle,
+          "url": detailDomain
+        },
+        "mainEntityOfPage": {
+          "@type": "WebPage",
+          "@id": detailPostUrl
+        }
+      };
+
+  const breadcrumbSchema = {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "Home",
+        "item": detailDomain
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": catInfo.name || post.category,
+        "item": detailDomain + "/category/" + post.category
+      },
+      {
+        "@type": "ListItem",
+        "position": 3,
+        "name": detailCleanTitle
+      }
+    ]
+  };
+
+    ; __append("\\n<script type=\\"application/ld+json\\">\\n")
+    ; __append( JSON.stringify(primarySchema) )
+    ; __append("\\n</script>\\n\\n<!-- Schema.org JSON-LD BreadcrumbList -->\\n<script type=\\"application/ld+json\\">\\n")
+    ; __append( JSON.stringify(breadcrumbSchema) )
+    ; __append("\\n</script>\\n\\n")
     ;  const activeDetailLayout = (typeof settings !== 'undefined' && settings.post_detail_layout === 'blog_2col') ? 'blog_2col' : 'classic'; 
     ; __append("\\n\\n")
     ;  if (typeof isDraftPreview !== 'undefined' && isDraftPreview) { 
@@ -81427,7 +81702,7 @@ var require_templateEngine = __commonJS({
     ;  } 
     ; __append("\\n\\n")
     ;  if (activeDetailLayout === 'blog_2col') { 
-    ; __append("\\n<!-- ============================================================\\n     MODE 2: MODERN 2-COLUMN EDITORIAL BLOG LAYOUT (CBTRank Style)\\n     ============================================================ -->\\n<main class=\\"gez-blog-page-main\\">\\n  <div class=\\"gez-blog-main-container\\">\\n    <div class=\\"gez-blog-layout\\">\\n\\n      <!-- Left Main Article Area -->\\n      <div class=\\"gez-blog-content-area\\">\\n        <article class=\\"gez-article-wrap\\">\\n          <!-- Breadcrumb -->\\n          <div class=\\"detail-breadcrumb\\" style=\\"margin-bottom: 12px;\\">\\n            <a href=\\"/\\">Home</a> \xBB\\n            <a href=\\"/category/")
+    ; __append("\\n<!-- ============================================================\\n     MODE 2: MODERN 2-COLUMN EDITORIAL BLOG LAYOUT (CBTRank Style)\\n     ============================================================ -->\\n<main class=\\"gez-blog-page-main\\">\\n  <div class=\\"gez-blog-main-container\\">\\n    <div class=\\"gez-blog-layout\\">\\n\\n      <!-- Left Main Article Area -->\\n      <div class=\\"gez-blog-content-area\\">\\n        <!--email_off-->\\n        <article class=\\"gez-article-wrap\\">\\n          <!-- Breadcrumb -->\\n          <div class=\\"detail-breadcrumb\\" style=\\"margin-bottom: 12px;\\">\\n            <a href=\\"/\\">Home</a> \xBB\\n            <a href=\\"/category/")
     ; __append(escapeFn( post.category ))
     ; __append("\\">")
     ; __append(escapeFn( catInfo.name ))
@@ -81479,29 +81754,19 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( rel.slug ))
     ; __append("\\" style=\\"font-weight: 700; color: #1d4ed8; font-size: 13.5px; text-decoration: none;\\">")
     ; __append(escapeFn( rel.title ))
-    ; __append("</a>\\n                    ")
-    ;  if (rel.post_date) { 
-    ; __append("\\n                      <span style=\\"font-size: 11.5px; color: #64748b; white-space: nowrap;\\">")
-    ; __append(escapeFn( rel.post_date ))
-    ; __append("</span>\\n                    ")
-    ;  } 
-    ; __append("\\n                  </li>\\n                ")
+    ; __append("</a>\\n                  </li>\\n                ")
     ;  }) 
     ; __append("\\n              </ul>\\n            </div>\\n          ")
     ;  } 
-    ; __append("\\n        </article>\\n      </div>\\n\\n      <!-- Right Sidebar (320px) -->\\n      <aside class=\\"gez-blog-sidebar\\">\\n        <!-- Search Widget -->\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Search</h3>\\n          <form action=\\"/search\\" method=\\"GET\\" class=\\"gez-sidebar-search-form\\">\\n            <input\\n              type=\\"search\\"\\n              name=\\"q\\"\\n              class=\\"gez-sidebar-search-input\\"\\n              placeholder=\\"Search jobs, admit card, results...\\"\\n              required\\n            >\\n            <button type=\\"submit\\" class=\\"gez-sidebar-search-btn\\" aria-label=\\"Submit Search\\">\\n              <svg width=\\"16\\" height=\\"16\\" viewBox=\\"0 0 24 24\\" fill=\\"none\\" stroke=\\"#fff\\" stroke-width=\\"2.2\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\" aria-hidden=\\"true\\">\\n                <circle cx=\\"11\\" cy=\\"11\\" r=\\"8\\"/>\\n                <line x1=\\"21\\" y1=\\"21\\" x2=\\"16.65\\" y2=\\"16.65\\"/>\\n              </svg>\\n            </button>\\n          </form>\\n        </div>\\n\\n        <!-- Recent Posts Widget -->\\n        ")
+    ; __append("\\n        </article>\\n        <!--/email_off-->\\n      </div>\\n\\n      <!-- Right Sidebar (320px) -->\\n      <aside class=\\"gez-blog-sidebar\\">\\n        <!-- Search Widget -->\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Search</h3>\\n          <form action=\\"/search\\" method=\\"GET\\" class=\\"gez-sidebar-search-form\\">\\n            <input\\n              type=\\"search\\"\\n              name=\\"q\\"\\n              class=\\"gez-sidebar-search-input\\"\\n              placeholder=\\"Search jobs, admit card, results...\\"\\n              required\\n            >\\n            <button type=\\"submit\\" class=\\"gez-sidebar-search-btn\\" aria-label=\\"Submit Search\\">\\n              <svg width=\\"16\\" height=\\"16\\" viewBox=\\"0 0 24 24\\" fill=\\"none\\" stroke=\\"#fff\\" stroke-width=\\"2.2\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\" aria-hidden=\\"true\\">\\n                <circle cx=\\"11\\" cy=\\"11\\" r=\\"8\\"/>\\n                <line x1=\\"21\\" y1=\\"21\\" x2=\\"16.65\\" y2=\\"16.65\\"/>\\n              </svg>\\n            </button>\\n          </form>\\n        </div>\\n\\n        <!-- Recent Posts Widget -->\\n        ")
     ;  if (typeof recentPosts !== 'undefined' && recentPosts && recentPosts.length > 0) { 
     ; __append("\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Recent Posts</h3>\\n          <ul class=\\"gez-sidebar-posts-list\\">\\n            ")
     ;  recentPosts.forEach(p => { 
-    ; __append("\\n              <li class=\\"gez-sidebar-post-item\\">\\n                <div class=\\"gez-sidebar-post-badge\\">\\n                  ")
-    ; __append(escapeFn( (categories[p.category] && categories[p.category].name) ? categories[p.category].name : p.category ))
-    ; __append("\\n                </div>\\n                <a href=\\"/post/")
+    ; __append("\\n              <li class=\\"gez-sidebar-post-item\\">\\n                <a href=\\"/post/")
     ; __append(escapeFn( p.slug ))
     ; __append("\\" class=\\"gez-sidebar-post-title\\">")
     ; __append(escapeFn( p.title ))
-    ; __append("</a>\\n                <span class=\\"gez-sidebar-post-date\\">")
-    ; __append(escapeFn( p.post_date || formatDate(p.created_at) ))
-    ; __append("</span>\\n              </li>\\n            ")
+    ; __append("</a>\\n              </li>\\n            ")
     ;  }) 
     ; __append("\\n          </ul>\\n        </div>\\n        ")
     ;  } 
@@ -81509,28 +81774,15 @@ var require_templateEngine = __commonJS({
     ;  if (typeof popularPosts !== 'undefined' && popularPosts && popularPosts.length > 0) { 
     ; __append("\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Popular Posts</h3>\\n          <ul class=\\"gez-sidebar-posts-list\\">\\n            ")
     ;  popularPosts.forEach(p => { 
-    ; __append("\\n              <li class=\\"gez-sidebar-post-item\\">\\n                <div style=\\"display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px;\\">\\n                  <span class=\\"gez-sidebar-post-badge\\" style=\\"margin-bottom: 0;\\">\\n                    ")
-    ; __append(escapeFn( (categories[p.category] && categories[p.category].name) ? categories[p.category].name : p.category ))
-    ; __append("\\n                  </span>\\n                  <span style=\\"font-size: 11px; color: #64748b; font-weight: 600;\\">\u{1F441}\uFE0F ")
-    ; __append(escapeFn( p.views || 0 ))
-    ; __append("</span>\\n                </div>\\n                <a href=\\"/post/")
+    ; __append("\\n              <li class=\\"gez-sidebar-post-item\\">\\n                <a href=\\"/post/")
     ; __append(escapeFn( p.slug ))
     ; __append("\\" class=\\"gez-sidebar-post-title\\">")
     ; __append(escapeFn( p.title ))
-    ; __append("</a>\\n                <span class=\\"gez-sidebar-post-date\\">")
-    ; __append(escapeFn( p.post_date || formatDate(p.created_at) ))
-    ; __append("</span>\\n              </li>\\n            ")
+    ; __append("</a>\\n              </li>\\n            ")
     ;  }) 
     ; __append("\\n          </ul>\\n        </div>\\n        ")
     ;  } 
     ; __append("\\n\\n        <!-- Categories Widget -->\\n        <div class=\\"gez-widget\\">\\n          <h3 class=\\"gez-widget-title\\">Categories</h3>\\n          <ul class=\\"gez-sidebar-cat-list\\">\\n            ")
-    ; 
-              const countMap = {};
-              if (typeof categoryCounts !== 'undefined' && Array.isArray(categoryCounts)) {
-                categoryCounts.forEach(c => { countMap[c.category] = c.count; });
-              }
-            
-    ; __append("\\n            ")
     ;  Object.keys(categories).forEach(catKey => { 
     ; __append("\\n              ")
     ;  if (typeof visibleCategories === 'undefined' || visibleCategories[catKey] !== false) { 
@@ -81538,15 +81790,13 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( catKey ))
     ; __append("\\" class=\\"gez-sidebar-cat-link\\">")
     ; __append(escapeFn( categories[catKey].name ))
-    ; __append("</a>\\n                  <span class=\\"gez-sidebar-cat-count\\">")
-    ; __append(escapeFn( countMap[catKey] || 0 ))
-    ; __append("</span>\\n                </li>\\n              ")
+    ; __append("</a>\\n                </li>\\n              ")
     ;  } 
     ; __append("\\n            ")
     ;  }) 
     ; __append("\\n          </ul>\\n        </div>\\n      </aside>\\n\\n    </div>\\n  </div>\\n</main>\\n\\n")
     ;  } else { 
-    ; __append("\\n<!-- ============================================================\\n     MODE 1: CLASSIC SARKARI SINGLE-COLUMN LAYOUT (Default)\\n     ============================================================ -->\\n<main class=\\"container detail-page-container\\">\\n  <article class=\\"post-detail-wrapper\\">\\n    <!-- Breadcrumb -->\\n    <div class=\\"detail-breadcrumb\\">\\n      <a href=\\"/\\">Home</a> \xBB \\n      <a href=\\"/category/")
+    ; __append("\\n<!-- ============================================================\\n     MODE 1: CLASSIC SARKARI SINGLE-COLUMN LAYOUT (Default)\\n     ============================================================ -->\\n<main class=\\"container detail-page-container\\">\\n  <!--email_off-->\\n  <article class=\\"post-detail-wrapper\\">\\n    <!-- Breadcrumb -->\\n    <div class=\\"detail-breadcrumb\\">\\n      <a href=\\"/\\">Home</a> \xBB \\n      <a href=\\"/category/")
     ; __append(escapeFn( post.category ))
     ; __append("\\">")
     ; __append(escapeFn( catInfo.name ))
@@ -81580,17 +81830,11 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( rel.slug ))
     ; __append("\\" style=\\"font-weight: 600;\\">")
     ; __append(escapeFn( rel.title ))
-    ; __append("</a>\\n              ")
-    ;  if (rel.post_date) { 
-    ; __append("\\n                <span style=\\"font-size: 12px; color: #777;\\"> - ")
-    ; __append(escapeFn( rel.post_date ))
-    ; __append("</span>\\n              ")
-    ;  } 
-    ; __append("\\n            </li>\\n          ")
+    ; __append("</a>\\n            </li>\\n          ")
     ;  }) 
     ; __append("\\n        </ul>\\n      </div>\\n    ")
     ;  } 
-    ; __append("\\n  </article>\\n</main>\\n")
+    ; __append("\\n  </article>\\n  <!--/email_off-->\\n</main>\\n")
     ;  } 
     ; __append("\\n\\n")
     ; __append( include('../partials/footer') )
@@ -83454,7 +83698,7 @@ var require_templateEngine = __commonJS({
       
     ; __append("\\n      <p style=\\"margin-top: 8px;\\">\\n        ")
     ; __append(escapeFn( copyText ))
-    ; __append("\\n      </p>\\n      <p style=\\"font-size: 11.5px; color: #888; margin-top: 5px;\\">\\n        Disclaimer: Govt Exam Zone (govtexamzone.com) is an independent public information service portal. We are not affiliated with any government agency or department. All information is sourced directly from official government examination notifications.\\n      </p>\\n    </div>\\n  </div>\\n</footer>\\n</div><!-- /pageContentWrapper -->\\n\\n<!-- Global Toast Notification -->\\n<div id=\\"toast\\" class=\\"toast-msg\\">Link copied to clipboard!</div>\\n\\n<script src=\\"/js/main.js?v=20261126b\\"></script>\\n\\n")
+    ; __append("\\n      </p>\\n      <p style=\\"font-size: 11.5px; color: #888; margin-top: 5px;\\">\\n        Disclaimer: Govt Exam Zone (govtexamzone.com) is an independent public information service portal. We are not affiliated with any government agency or department. All information is sourced directly from official government examination notifications.\\n      </p>\\n    </div>\\n  </div>\\n</footer>\\n</div><!-- /pageContentWrapper -->\\n\\n<!-- Global Toast Notification -->\\n<div id=\\"toast\\" class=\\"toast-msg\\">Link copied to clipboard!</div>\\n\\n<script src=\\"/js/main.js?v=20261211d\\" defer></script>\\n\\n")
     ;  if (typeof settings !== 'undefined' && settings.footer_custom_code) { 
     ; __append("\\n  <!-- Webmaster Custom Footer Code -->\\n  ")
     ; __append( settings.footer_custom_code )
@@ -83510,7 +83754,7 @@ var require_templateEngine = __commonJS({
       
     ; __append("\\n      <p style=\\"margin-top: 8px;\\">\\n        ")
     ; __append(escapeFn( copyText ))
-    ; __append("\\n      </p>\\n      <p style=\\"font-size: 11.5px; color: #888; margin-top: 5px;\\">\\n        Disclaimer: Govt Exam Zone (govtexamzone.com) is an independent public information service portal. We are not affiliated with any government agency or department. All information is sourced directly from official government examination notifications.\\n      </p>\\n    </div>\\n  </div>\\n</footer>\\n</div><!-- /pageContentWrapper -->\\n\\n<!-- Global Toast Notification -->\\n<div id=\\"toast\\" class=\\"toast-msg\\">Link copied to clipboard!</div>\\n\\n<script src=\\"/js/main.js?v=20261126b\\"></script>\\n\\n")
+    ; __append("\\n      </p>\\n      <p style=\\"font-size: 11.5px; color: #888; margin-top: 5px;\\">\\n        Disclaimer: Govt Exam Zone (govtexamzone.com) is an independent public information service portal. We are not affiliated with any government agency or department. All information is sourced directly from official government examination notifications.\\n      </p>\\n    </div>\\n  </div>\\n</footer>\\n</div><!-- /pageContentWrapper -->\\n\\n<!-- Global Toast Notification -->\\n<div id=\\"toast\\" class=\\"toast-msg\\">Link copied to clipboard!</div>\\n\\n<script src=\\"/js/main.js?v=20261211d\\" defer></script>\\n\\n")
     ;  if (typeof settings !== 'undefined' && settings.footer_custom_code) { 
     ; __append("\\n  <!-- Webmaster Custom Footer Code -->\\n  ")
     ; __append( settings.footer_custom_code )
@@ -83531,7 +83775,9 @@ var require_templateEngine = __commonJS({
       ? (settings.site_domain.startsWith('http') ? settings.site_domain.replace(/\\/$/, '') : 'https://' + settings.site_domain.replace(/\\/$/, ''))
       : 'https://govtexamzone.com';
     const pagePath = (typeof currentPath !== 'undefined' && currentPath !== '/') ? currentPath : '';
-    const canonicalUrl = typeof fullUrl !== 'undefined' ? fullUrl : (siteBase + pagePath);
+    const resolvedCanonicalUrl = (typeof canonicalUrl !== 'undefined' && canonicalUrl)
+      ? canonicalUrl
+      : ((typeof fullUrl !== 'undefined' && fullUrl) ? fullUrl : (siteBase + pagePath));
     const logoAbsolute = (typeof post !== 'undefined' && post && post.thumbnail && post.thumbnail.trim())
       ? (post.thumbnail.trim().startsWith('http') ? post.thumbnail.trim() : siteBase + post.thumbnail.trim())
       : ((typeof settings !== 'undefined' && settings.site_logo) 
@@ -83542,19 +83788,27 @@ var require_templateEngine = __commonJS({
       : ((typeof settings !== 'undefined' && settings.meta_description) 
           ? settings.meta_description 
           : 'Govt Exam Zone (govtexamzone.com) provides fastest live updates for Government Jobs 2026, Latest Online Forms, Admit Card, Answer Key, Syllabus & Results across UPSC, SSC, Railways, State Police & Banking.');
+    const activeMetaKeywords = (typeof metaKeywords !== 'undefined' && metaKeywords)
+      ? metaKeywords
+      : ((typeof settings !== 'undefined' && settings.meta_keywords)
+          ? settings.meta_keywords
+          : 'Govt Exam Zone, govtexamzone, govtexamzone.com, Govt Jobs 2026, Latest Online Form, Admit Card, Exam Zone, SSC CGL 2026, UP Police, Railway Recruitment');
+    const rawAdsenseVal = (typeof settings !== 'undefined' && settings.adsense_client_id) ? String(settings.adsense_client_id).trim() : '';
+    const adsenseMatch = rawAdsenseVal.match(/(?:ca-)?(pub-\\d{10,20})/i);
+    const activeAdsenseClient = adsenseMatch ? ('ca-' + adsenseMatch[1].toLowerCase()) : '';
   
     ; __append("\\n  <!-- Primary Meta Tags -->\\n  <meta name=\\"title\\" content=\\"")
     ; __append(escapeFn( typeof title !== 'undefined' ? title : ((typeof settings !== 'undefined' && settings.site_title) ? settings.site_title + ' : Latest Govt Jobs & Results 2026' : 'Govt Exam Zone : Latest Govt Jobs & Results 2026') ))
     ; __append("\\">\\n  <meta name=\\"description\\" content=\\"")
     ; __append(escapeFn( activeMetaDesc ))
     ; __append("\\">\\n  <meta name=\\"keywords\\" content=\\"")
-    ; __append(escapeFn( (typeof settings !== 'undefined' && settings.meta_keywords) ? settings.meta_keywords : 'Govt Exam Zone, govtexamzone, govtexamzone.com, Govt Jobs 2026, Latest Online Form, Admit Card, Exam Zone, SSC CGL 2026, UP Police, Railway Recruitment' ))
+    ; __append(escapeFn( activeMetaKeywords ))
     ; __append("\\">\\n  <meta name=\\"author\\" content=\\"")
     ; __append(escapeFn( (typeof author !== 'undefined' && author && author.name) ? author.name : ((typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone') ))
     ; __append("\\">\\n  <meta name=\\"robots\\" content=\\"")
     ; __append(escapeFn( (typeof metaRobots !== 'undefined' && metaRobots) ? metaRobots : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1' ))
     ; __append("\\">\\n  <link rel=\\"canonical\\" href=\\"")
-    ; __append(escapeFn( canonicalUrl ))
+    ; __append(escapeFn( resolvedCanonicalUrl ))
     ; __append("\\">\\n  <link rel=\\"alternate\\" type=\\"application/rss+xml\\" title=\\"")
     ; __append(escapeFn( (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' ))
     ; __append(" RSS Feed\\" href=\\"/feed\\">\\n  ")
@@ -83564,15 +83818,15 @@ var require_templateEngine = __commonJS({
     ; __append("\\">\\n  ")
     ;  } 
     ; __append("\\n  ")
-    ;  if (typeof settings !== 'undefined' && settings.adsense_client_id) { 
+    ;  if (activeAdsenseClient) { 
     ; __append("\\n  <!-- Google AdSense Account Verification for Instant Approval -->\\n  <meta name=\\"google-adsense-account\\" content=\\"")
-    ; __append(escapeFn( settings.adsense_client_id ))
+    ; __append(escapeFn( activeAdsenseClient ))
     ; __append("\\">\\n  ")
     ;  } 
     ; __append("\\n\\n  <!-- Open Graph / Facebook Meta Tags -->\\n  <meta property=\\"og:type\\" content=\\"")
     ; __append(escapeFn( typeof post !== 'undefined' ? 'article' : 'website' ))
     ; __append("\\">\\n  <meta property=\\"og:url\\" content=\\"")
-    ; __append(escapeFn( canonicalUrl ))
+    ; __append(escapeFn( resolvedCanonicalUrl ))
     ; __append("\\">\\n  <meta property=\\"og:title\\" content=\\"")
     ; __append(escapeFn( typeof title !== 'undefined' ? title : 'Govt Exam Zone : Latest Govt Jobs & Results 2026' ))
     ; __append("\\">\\n  <meta property=\\"og:description\\" content=\\"")
@@ -83582,7 +83836,7 @@ var require_templateEngine = __commonJS({
     ; __append("\\">\\n  <meta property=\\"og:site_name\\" content=\\"")
     ; __append(escapeFn( (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' ))
     ; __append("\\">\\n  <meta property=\\"og:locale\\" content=\\"en_IN\\">\\n\\n  <!-- Twitter Meta Tags -->\\n  <meta name=\\"twitter:card\\" content=\\"summary_large_image\\">\\n  <meta name=\\"twitter:site\\" content=\\"@govtexamzone\\">\\n  <meta name=\\"twitter:url\\" content=\\"")
-    ; __append(escapeFn( canonicalUrl ))
+    ; __append(escapeFn( resolvedCanonicalUrl ))
     ; __append("\\">\\n  <meta name=\\"twitter:title\\" content=\\"")
     ; __append(escapeFn( typeof title !== 'undefined' ? title : 'Govt Exam Zone : Latest Govt Jobs & Results 2026' ))
     ; __append("\\">\\n  <meta name=\\"twitter:description\\" content=\\"")
@@ -83608,23 +83862,20 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( activeFavicon ))
     ; __append("\\">\\n  ")
     ;  } 
-    ; __append("\\n\\n  <!-- Stylesheet -->\\n  <link rel=\\"stylesheet\\" href=\\"/css/style.css?v=20261126d\\">\\n\\n  <!-- High-Speed Menu Prefetching for Instant Navigation -->\\n  ")
-    ;  ['latest-jobs', 'result', 'admit-card', 'answer-key', 'syllabus'].forEach(catSlug => { 
-    ; __append("\\n    ")
-    ;  if (typeof visibleCategories === 'undefined' || visibleCategories[catSlug] !== false) { 
-    ; __append("\\n  <link rel=\\"prefetch\\" href=\\"/category/")
-    ; __append(escapeFn( catSlug ))
-    ; __append("\\">\\n    ")
-    ;  } 
-    ; __append("\\n  ")
-    ;  }); 
-    ; __append("\\n\\n  <!-- JSON-LD Schema.org Structured Data: WebSite -->\\n  <script type=\\"application/ld+json\\">\\n  {\\n    \\"@context\\": \\"https://schema.org\\",\\n    \\"@type\\": \\"WebSite\\",\\n    \\"name\\": \\"")
-    ; __append(escapeFn( (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' ))
-    ; __append("\\",\\n    \\"alternateName\\": [\\"GovtExamZone\\", \\"Govt Exam Zone Official\\", \\"GEZ Official\\"],\\n    \\"url\\": \\"")
-    ; __append(escapeFn( siteBase ))
-    ; __append("\\",\\n    \\"potentialAction\\": {\\n      \\"@type\\": \\"SearchAction\\",\\n      \\"target\\": \\"")
-    ; __append(escapeFn( siteBase ))
-    ; __append("/search?q={search_term_string}\\",\\n      \\"query-input\\": \\"required name=search_term_string\\"\\n    }\\n  }\\n  </script>\\n\\n  <!-- JSON-LD Schema.org Structured Data: Organization -->\\n  <script type=\\"application/ld+json\\">\\n  ")
+    ; __append("\\n\\n  <!-- Stylesheet -->\\n  <link rel=\\"stylesheet\\" href=\\"/css/style.css?v=20261211d\\">\\n\\n  <!-- JSON-LD Schema.org Structured Data: WebSite -->\\n  <script type=\\"application/ld+json\\">\\n  ")
+    ; __append( JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone',
+    "alternateName": ["GovtExamZone", "Govt Exam Zone Official", "GEZ Official"],
+    "url": siteBase,
+    "potentialAction": {
+      "@type": "SearchAction",
+      "target": siteBase + "/search?q={search_term_string}",
+      "query-input": "required name=search_term_string"
+    }
+  }) )
+    ; __append("\\n  </script>\\n\\n  <!-- JSON-LD Schema.org Structured Data: Organization -->\\n  <script type=\\"application/ld+json\\">\\n  ")
     ; 
     const socialLinks = [];
     if (typeof settings !== 'undefined') {
@@ -83635,22 +83886,27 @@ var require_templateEngine = __commonJS({
       if (settings.instagram_url) socialLinks.push(settings.instagram_url);
       if (settings.facebook_url) socialLinks.push(settings.facebook_url);
     }
+    const orgSchema = {
+      "@context": "https://schema.org",
+      "@type": "Organization",
+      "name": (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone',
+      "url": siteBase,
+      "logo": logoAbsolute,
+      "contactPoint": {
+        "@type": "ContactPoint",
+        "email": (typeof settings !== 'undefined' && settings.contact_email) ? settings.contact_email : 'contact.govtexamzone@gmail.com',
+        "contactType": "Customer Support",
+        "areaServed": "IN",
+        "availableLanguage": ["en", "hi"]
+      }
+    };
+    if (socialLinks.length > 0) {
+      orgSchema.sameAs = socialLinks;
+    }
   
-    ; __append("\\n  {\\n    \\"@context\\": \\"https://schema.org\\",\\n    \\"@type\\": \\"Organization\\",\\n    \\"name\\": \\"")
-    ; __append(escapeFn( (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' ))
-    ; __append("\\",\\n    \\"url\\": \\"")
-    ; __append(escapeFn( siteBase ))
-    ; __append("\\",\\n    \\"logo\\": \\"")
-    ; __append(escapeFn( logoAbsolute ))
-    ; __append("\\",\\n    \\"contactPoint\\": {\\n      \\"@type\\": \\"ContactPoint\\",\\n      \\"email\\": \\"")
-    ; __append(escapeFn( (typeof settings !== 'undefined' && settings.contact_email) ? settings.contact_email : 'contact.govtexamzone@gmail.com' ))
-    ; __append("\\",\\n      \\"contactType\\": \\"Customer Support\\",\\n      \\"areaServed\\": \\"IN\\",\\n      \\"availableLanguage\\": [\\"en\\", \\"hi\\"]\\n    }")
-    ;  if (socialLinks.length > 0) { 
-    ; __append(",\\n    \\"sameAs\\": ")
-    ; __append( JSON.stringify(socialLinks) )
-    ; __append("\\n    ")
-    ;  } 
-    ; __append("\\n  }\\n  </script>\\n\\n  ")
+    ; __append("\\n  ")
+    ; __append( JSON.stringify(orgSchema) )
+    ; __append("\\n  </script>\\n\\n  ")
     ; 
     const rawGaId = (typeof settings !== 'undefined' && settings.google_analytics_id) ? String(settings.google_analytics_id).trim() : '';
     const gaMatch = rawGaId.match(/\\b(G|GT|UA|AW)-[A-Z0-9-]+\\b/i);
@@ -83667,9 +83923,9 @@ var require_templateEngine = __commonJS({
     ; __append("');\\n  </script>\\n  ")
     ;  } 
     ; __append("\\n\\n  ")
-    ;  if (typeof settings !== 'undefined' && settings.adsense_client_id) { 
+    ;  if (activeAdsenseClient) { 
     ; __append("\\n  <!-- Google AdSense Script -->\\n  <script async src=\\"https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=")
-    ; __append(escapeFn( settings.adsense_client_id ))
+    ; __append(escapeFn( activeAdsenseClient ))
     ; __append("\\" crossorigin=\\"anonymous\\"></script>\\n  ")
     ;  } 
     ; __append("\\n\\n  ")
@@ -83760,7 +84016,9 @@ var require_templateEngine = __commonJS({
       ? (settings.site_domain.startsWith('http') ? settings.site_domain.replace(/\\/$/, '') : 'https://' + settings.site_domain.replace(/\\/$/, ''))
       : 'https://govtexamzone.com';
     const pagePath = (typeof currentPath !== 'undefined' && currentPath !== '/') ? currentPath : '';
-    const canonicalUrl = typeof fullUrl !== 'undefined' ? fullUrl : (siteBase + pagePath);
+    const resolvedCanonicalUrl = (typeof canonicalUrl !== 'undefined' && canonicalUrl)
+      ? canonicalUrl
+      : ((typeof fullUrl !== 'undefined' && fullUrl) ? fullUrl : (siteBase + pagePath));
     const logoAbsolute = (typeof post !== 'undefined' && post && post.thumbnail && post.thumbnail.trim())
       ? (post.thumbnail.trim().startsWith('http') ? post.thumbnail.trim() : siteBase + post.thumbnail.trim())
       : ((typeof settings !== 'undefined' && settings.site_logo) 
@@ -83771,19 +84029,27 @@ var require_templateEngine = __commonJS({
       : ((typeof settings !== 'undefined' && settings.meta_description) 
           ? settings.meta_description 
           : 'Govt Exam Zone (govtexamzone.com) provides fastest live updates for Government Jobs 2026, Latest Online Forms, Admit Card, Answer Key, Syllabus & Results across UPSC, SSC, Railways, State Police & Banking.');
+    const activeMetaKeywords = (typeof metaKeywords !== 'undefined' && metaKeywords)
+      ? metaKeywords
+      : ((typeof settings !== 'undefined' && settings.meta_keywords)
+          ? settings.meta_keywords
+          : 'Govt Exam Zone, govtexamzone, govtexamzone.com, Govt Jobs 2026, Latest Online Form, Admit Card, Exam Zone, SSC CGL 2026, UP Police, Railway Recruitment');
+    const rawAdsenseVal = (typeof settings !== 'undefined' && settings.adsense_client_id) ? String(settings.adsense_client_id).trim() : '';
+    const adsenseMatch = rawAdsenseVal.match(/(?:ca-)?(pub-\\d{10,20})/i);
+    const activeAdsenseClient = adsenseMatch ? ('ca-' + adsenseMatch[1].toLowerCase()) : '';
   
     ; __append("\\n  <!-- Primary Meta Tags -->\\n  <meta name=\\"title\\" content=\\"")
     ; __append(escapeFn( typeof title !== 'undefined' ? title : ((typeof settings !== 'undefined' && settings.site_title) ? settings.site_title + ' : Latest Govt Jobs & Results 2026' : 'Govt Exam Zone : Latest Govt Jobs & Results 2026') ))
     ; __append("\\">\\n  <meta name=\\"description\\" content=\\"")
     ; __append(escapeFn( activeMetaDesc ))
     ; __append("\\">\\n  <meta name=\\"keywords\\" content=\\"")
-    ; __append(escapeFn( (typeof settings !== 'undefined' && settings.meta_keywords) ? settings.meta_keywords : 'Govt Exam Zone, govtexamzone, govtexamzone.com, Govt Jobs 2026, Latest Online Form, Admit Card, Exam Zone, SSC CGL 2026, UP Police, Railway Recruitment' ))
+    ; __append(escapeFn( activeMetaKeywords ))
     ; __append("\\">\\n  <meta name=\\"author\\" content=\\"")
     ; __append(escapeFn( (typeof author !== 'undefined' && author && author.name) ? author.name : ((typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone') ))
     ; __append("\\">\\n  <meta name=\\"robots\\" content=\\"")
     ; __append(escapeFn( (typeof metaRobots !== 'undefined' && metaRobots) ? metaRobots : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1' ))
     ; __append("\\">\\n  <link rel=\\"canonical\\" href=\\"")
-    ; __append(escapeFn( canonicalUrl ))
+    ; __append(escapeFn( resolvedCanonicalUrl ))
     ; __append("\\">\\n  <link rel=\\"alternate\\" type=\\"application/rss+xml\\" title=\\"")
     ; __append(escapeFn( (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' ))
     ; __append(" RSS Feed\\" href=\\"/feed\\">\\n  ")
@@ -83793,15 +84059,15 @@ var require_templateEngine = __commonJS({
     ; __append("\\">\\n  ")
     ;  } 
     ; __append("\\n  ")
-    ;  if (typeof settings !== 'undefined' && settings.adsense_client_id) { 
+    ;  if (activeAdsenseClient) { 
     ; __append("\\n  <!-- Google AdSense Account Verification for Instant Approval -->\\n  <meta name=\\"google-adsense-account\\" content=\\"")
-    ; __append(escapeFn( settings.adsense_client_id ))
+    ; __append(escapeFn( activeAdsenseClient ))
     ; __append("\\">\\n  ")
     ;  } 
     ; __append("\\n\\n  <!-- Open Graph / Facebook Meta Tags -->\\n  <meta property=\\"og:type\\" content=\\"")
     ; __append(escapeFn( typeof post !== 'undefined' ? 'article' : 'website' ))
     ; __append("\\">\\n  <meta property=\\"og:url\\" content=\\"")
-    ; __append(escapeFn( canonicalUrl ))
+    ; __append(escapeFn( resolvedCanonicalUrl ))
     ; __append("\\">\\n  <meta property=\\"og:title\\" content=\\"")
     ; __append(escapeFn( typeof title !== 'undefined' ? title : 'Govt Exam Zone : Latest Govt Jobs & Results 2026' ))
     ; __append("\\">\\n  <meta property=\\"og:description\\" content=\\"")
@@ -83811,7 +84077,7 @@ var require_templateEngine = __commonJS({
     ; __append("\\">\\n  <meta property=\\"og:site_name\\" content=\\"")
     ; __append(escapeFn( (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' ))
     ; __append("\\">\\n  <meta property=\\"og:locale\\" content=\\"en_IN\\">\\n\\n  <!-- Twitter Meta Tags -->\\n  <meta name=\\"twitter:card\\" content=\\"summary_large_image\\">\\n  <meta name=\\"twitter:site\\" content=\\"@govtexamzone\\">\\n  <meta name=\\"twitter:url\\" content=\\"")
-    ; __append(escapeFn( canonicalUrl ))
+    ; __append(escapeFn( resolvedCanonicalUrl ))
     ; __append("\\">\\n  <meta name=\\"twitter:title\\" content=\\"")
     ; __append(escapeFn( typeof title !== 'undefined' ? title : 'Govt Exam Zone : Latest Govt Jobs & Results 2026' ))
     ; __append("\\">\\n  <meta name=\\"twitter:description\\" content=\\"")
@@ -83837,23 +84103,20 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( activeFavicon ))
     ; __append("\\">\\n  ")
     ;  } 
-    ; __append("\\n\\n  <!-- Stylesheet -->\\n  <link rel=\\"stylesheet\\" href=\\"/css/style.css?v=20261126d\\">\\n\\n  <!-- High-Speed Menu Prefetching for Instant Navigation -->\\n  ")
-    ;  ['latest-jobs', 'result', 'admit-card', 'answer-key', 'syllabus'].forEach(catSlug => { 
-    ; __append("\\n    ")
-    ;  if (typeof visibleCategories === 'undefined' || visibleCategories[catSlug] !== false) { 
-    ; __append("\\n  <link rel=\\"prefetch\\" href=\\"/category/")
-    ; __append(escapeFn( catSlug ))
-    ; __append("\\">\\n    ")
-    ;  } 
-    ; __append("\\n  ")
-    ;  }); 
-    ; __append("\\n\\n  <!-- JSON-LD Schema.org Structured Data: WebSite -->\\n  <script type=\\"application/ld+json\\">\\n  {\\n    \\"@context\\": \\"https://schema.org\\",\\n    \\"@type\\": \\"WebSite\\",\\n    \\"name\\": \\"")
-    ; __append(escapeFn( (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' ))
-    ; __append("\\",\\n    \\"alternateName\\": [\\"GovtExamZone\\", \\"Govt Exam Zone Official\\", \\"GEZ Official\\"],\\n    \\"url\\": \\"")
-    ; __append(escapeFn( siteBase ))
-    ; __append("\\",\\n    \\"potentialAction\\": {\\n      \\"@type\\": \\"SearchAction\\",\\n      \\"target\\": \\"")
-    ; __append(escapeFn( siteBase ))
-    ; __append("/search?q={search_term_string}\\",\\n      \\"query-input\\": \\"required name=search_term_string\\"\\n    }\\n  }\\n  </script>\\n\\n  <!-- JSON-LD Schema.org Structured Data: Organization -->\\n  <script type=\\"application/ld+json\\">\\n  ")
+    ; __append("\\n\\n  <!-- Stylesheet -->\\n  <link rel=\\"stylesheet\\" href=\\"/css/style.css?v=20261211d\\">\\n\\n  <!-- JSON-LD Schema.org Structured Data: WebSite -->\\n  <script type=\\"application/ld+json\\">\\n  ")
+    ; __append( JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone',
+    "alternateName": ["GovtExamZone", "Govt Exam Zone Official", "GEZ Official"],
+    "url": siteBase,
+    "potentialAction": {
+      "@type": "SearchAction",
+      "target": siteBase + "/search?q={search_term_string}",
+      "query-input": "required name=search_term_string"
+    }
+  }) )
+    ; __append("\\n  </script>\\n\\n  <!-- JSON-LD Schema.org Structured Data: Organization -->\\n  <script type=\\"application/ld+json\\">\\n  ")
     ; 
     const socialLinks = [];
     if (typeof settings !== 'undefined') {
@@ -83864,22 +84127,27 @@ var require_templateEngine = __commonJS({
       if (settings.instagram_url) socialLinks.push(settings.instagram_url);
       if (settings.facebook_url) socialLinks.push(settings.facebook_url);
     }
+    const orgSchema = {
+      "@context": "https://schema.org",
+      "@type": "Organization",
+      "name": (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone',
+      "url": siteBase,
+      "logo": logoAbsolute,
+      "contactPoint": {
+        "@type": "ContactPoint",
+        "email": (typeof settings !== 'undefined' && settings.contact_email) ? settings.contact_email : 'contact.govtexamzone@gmail.com',
+        "contactType": "Customer Support",
+        "areaServed": "IN",
+        "availableLanguage": ["en", "hi"]
+      }
+    };
+    if (socialLinks.length > 0) {
+      orgSchema.sameAs = socialLinks;
+    }
   
-    ; __append("\\n  {\\n    \\"@context\\": \\"https://schema.org\\",\\n    \\"@type\\": \\"Organization\\",\\n    \\"name\\": \\"")
-    ; __append(escapeFn( (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' ))
-    ; __append("\\",\\n    \\"url\\": \\"")
-    ; __append(escapeFn( siteBase ))
-    ; __append("\\",\\n    \\"logo\\": \\"")
-    ; __append(escapeFn( logoAbsolute ))
-    ; __append("\\",\\n    \\"contactPoint\\": {\\n      \\"@type\\": \\"ContactPoint\\",\\n      \\"email\\": \\"")
-    ; __append(escapeFn( (typeof settings !== 'undefined' && settings.contact_email) ? settings.contact_email : 'contact.govtexamzone@gmail.com' ))
-    ; __append("\\",\\n      \\"contactType\\": \\"Customer Support\\",\\n      \\"areaServed\\": \\"IN\\",\\n      \\"availableLanguage\\": [\\"en\\", \\"hi\\"]\\n    }")
-    ;  if (socialLinks.length > 0) { 
-    ; __append(",\\n    \\"sameAs\\": ")
-    ; __append( JSON.stringify(socialLinks) )
-    ; __append("\\n    ")
-    ;  } 
-    ; __append("\\n  }\\n  </script>\\n\\n  ")
+    ; __append("\\n  ")
+    ; __append( JSON.stringify(orgSchema) )
+    ; __append("\\n  </script>\\n\\n  ")
     ; 
     const rawGaId = (typeof settings !== 'undefined' && settings.google_analytics_id) ? String(settings.google_analytics_id).trim() : '';
     const gaMatch = rawGaId.match(/\\b(G|GT|UA|AW)-[A-Z0-9-]+\\b/i);
@@ -83896,9 +84164,9 @@ var require_templateEngine = __commonJS({
     ; __append("');\\n  </script>\\n  ")
     ;  } 
     ; __append("\\n\\n  ")
-    ;  if (typeof settings !== 'undefined' && settings.adsense_client_id) { 
+    ;  if (activeAdsenseClient) { 
     ; __append("\\n  <!-- Google AdSense Script -->\\n  <script async src=\\"https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=")
-    ; __append(escapeFn( settings.adsense_client_id ))
+    ; __append(escapeFn( activeAdsenseClient ))
     ; __append("\\" crossorigin=\\"anonymous\\"></script>\\n  ")
     ;  } 
     ; __append("\\n\\n  ")
@@ -84375,6 +84643,7 @@ var require_server = __commonJS({
       res.status(404);
       res.render("pages/error", {
         title: "404 - Page Not Found | Govt Exam Zone",
+        metaRobots: "noindex, nofollow",
         message: "The page you are looking for does not exist on Govt Exam Zone."
       }, (renderErr, html) => {
         if (renderErr) {
@@ -84388,6 +84657,7 @@ var require_server = __commonJS({
       res.status(500);
       res.render("pages/error", {
         title: "500 - Server Error | Govt Exam Zone",
+        metaRobots: "noindex, nofollow",
         message: err.message || "An internal error occurred. Please try again later."
       }, (renderErr, html) => {
         if (renderErr) {
@@ -84402,7 +84672,7 @@ var require_server = __commonJS({
         console.log(`=======================================================`);
         console.log(`\u2705 Govt Exam Zone Server running on http://localhost:${PORT}`);
         console.log(`\u{1F512} Admin Panel available at http://localhost:${PORT}/admin`);
-        console.log(`   Default credentials: user=${config.admin.username}, pass=${config.admin.password}`);
+        console.log(`   Admin auth: ${config.admin.username && config.admin.password ? "Configured via environment/secrets" : "NOT configured (set ADMIN_USERNAME & ADMIN_PASSWORD)"}`);
         console.log(`\u{1F4BE} Cloudflare D1 Database: ${d1.isCloudflareD1 ? "Connected (Remote)" : "Active (Local SQLite emulation)"}`);
         console.log(`\u2601\uFE0F Cloudflare R2 Storage: ${config.cloudflare.r2.isConfigured ? "Active (Remote Bucket)" : "Fallback (Local /uploads)"}`);
         console.log(`=======================================================`);
@@ -84532,6 +84802,7 @@ var worker_default = {
   async fetch(request, env2, ctx) {
     try {
       globalThis.__CF_ENV__ = env2;
+      globalThis.__CF_CTX__ = ctx;
       globalThis.__CF_PAGES__ = true;
       if (env2) {
         if (env2.DB) globalThis.DB = env2.DB;
@@ -84559,8 +84830,8 @@ var worker_default = {
           }
         }
       }
-      const isSeoPublicFile = url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml";
-      const isAsset = (!isSetupSubdomain || !isSeoPublicFile) && (/\.[a-zA-Z0-9]+$/.test(url.pathname) || url.pathname.startsWith("/css/") || url.pathname.startsWith("/js/") || url.pathname.startsWith("/images/") || isSeoPublicFile || url.pathname === "/manifest.json" || url.pathname === "/favicon.ico" || url.pathname === "/favicon.svg");
+      const isSeoDynamicFile = url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" || url.pathname === "/ads.txt";
+      const isAsset = !isSeoDynamicFile && (/\.[a-zA-Z0-9]+$/.test(url.pathname) || url.pathname.startsWith("/css/") || url.pathname.startsWith("/js/") || url.pathname.startsWith("/images/") || url.pathname === "/manifest.json" || url.pathname === "/favicon.ico" || url.pathname === "/favicon.svg");
       if (isAsset && env2 && env2.ASSETS) {
         try {
           const assetRes = await env2.ASSETS.fetch(request);
@@ -84587,7 +84858,34 @@ var worker_default = {
         } catch (e) {
         }
       }
-      return await handleExpressRequest(app, request);
+      const isEdgeCacheablePath = !isSetupSubdomain && request.method === "GET" && !url.searchParams.has("preview") && !url.pathname.startsWith("/admin") && !url.pathname.startsWith("/author-portal") && !url.pathname.startsWith("/editor-portal") && !url.pathname.startsWith("/api") && !url.pathname.startsWith("/post/") && !url.pathname.startsWith("/search");
+      let edgeCache = null;
+      let edgeCacheKey = null;
+      if (isEdgeCacheablePath && typeof caches !== "undefined" && caches.default) {
+        try {
+          edgeCache = caches.default;
+          edgeCacheKey = new Request(url.toString(), { method: "GET" });
+          const cachedRes = await edgeCache.match(edgeCacheKey);
+          if (cachedRes) {
+            return cachedRes;
+          }
+        } catch (cacheLookupErr) {
+          edgeCache = null;
+        }
+      }
+      const response = await handleExpressRequest(app, request);
+      if (edgeCache && edgeCacheKey && response && response.status === 200) {
+        const cc = response.headers.get("cache-control") || "";
+        if (cc.includes("public") && cc.includes("s-maxage=")) {
+          try {
+            if (ctx && typeof ctx.waitUntil === "function") {
+              ctx.waitUntil(edgeCache.put(edgeCacheKey, response.clone()));
+            }
+          } catch (cachePutErr) {
+          }
+        }
+      }
+      return response;
     } catch (err) {
       console.error("Worker fetch exception:", err);
       return new Response(

@@ -10,7 +10,9 @@
       ? (settings.site_domain.startsWith('http') ? settings.site_domain.replace(/\/$/, '') : 'https://' + settings.site_domain.replace(/\/$/, ''))
       : 'https://govtexamzone.com';
     const pagePath = (typeof currentPath !== 'undefined' && currentPath !== '/') ? currentPath : '';
-    const canonicalUrl = typeof fullUrl !== 'undefined' ? fullUrl : (siteBase + pagePath);
+    const resolvedCanonicalUrl = (typeof canonicalUrl !== 'undefined' && canonicalUrl)
+      ? canonicalUrl
+      : ((typeof fullUrl !== 'undefined' && fullUrl) ? fullUrl : (siteBase + pagePath));
     const logoAbsolute = (typeof post !== 'undefined' && post && post.thumbnail && post.thumbnail.trim())
       ? (post.thumbnail.trim().startsWith('http') ? post.thumbnail.trim() : siteBase + post.thumbnail.trim())
       : ((typeof settings !== 'undefined' && settings.site_logo) 
@@ -21,26 +23,34 @@
       : ((typeof settings !== 'undefined' && settings.meta_description) 
           ? settings.meta_description 
           : 'Govt Exam Zone (govtexamzone.com) provides fastest live updates for Government Jobs 2026, Latest Online Forms, Admit Card, Answer Key, Syllabus & Results across UPSC, SSC, Railways, State Police & Banking.');
+    const activeMetaKeywords = (typeof metaKeywords !== 'undefined' && metaKeywords)
+      ? metaKeywords
+      : ((typeof settings !== 'undefined' && settings.meta_keywords)
+          ? settings.meta_keywords
+          : 'Govt Exam Zone, govtexamzone, govtexamzone.com, Govt Jobs 2026, Latest Online Form, Admit Card, Exam Zone, SSC CGL 2026, UP Police, Railway Recruitment');
+    const rawAdsenseVal = (typeof settings !== 'undefined' && settings.adsense_client_id) ? String(settings.adsense_client_id).trim() : '';
+    const adsenseMatch = rawAdsenseVal.match(/(?:ca-)?(pub-\d{10,20})/i);
+    const activeAdsenseClient = adsenseMatch ? ('ca-' + adsenseMatch[1].toLowerCase()) : '';
   %>
   <!-- Primary Meta Tags -->
   <meta name="title" content="<%= typeof title !== 'undefined' ? title : ((typeof settings !== 'undefined' && settings.site_title) ? settings.site_title + ' : Latest Govt Jobs & Results 2026' : 'Govt Exam Zone : Latest Govt Jobs & Results 2026') %>">
   <meta name="description" content="<%= activeMetaDesc %>">
-  <meta name="keywords" content="<%= (typeof settings !== 'undefined' && settings.meta_keywords) ? settings.meta_keywords : 'Govt Exam Zone, govtexamzone, govtexamzone.com, Govt Jobs 2026, Latest Online Form, Admit Card, Exam Zone, SSC CGL 2026, UP Police, Railway Recruitment' %>">
+  <meta name="keywords" content="<%= activeMetaKeywords %>">
   <meta name="author" content="<%= (typeof author !== 'undefined' && author && author.name) ? author.name : ((typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone') %>">
   <meta name="robots" content="<%= (typeof metaRobots !== 'undefined' && metaRobots) ? metaRobots : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1' %>">
-  <link rel="canonical" href="<%= canonicalUrl %>">
+  <link rel="canonical" href="<%= resolvedCanonicalUrl %>">
   <link rel="alternate" type="application/rss+xml" title="<%= (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' %> RSS Feed" href="/feed">
   <% if (typeof settings !== 'undefined' && settings.google_site_verification) { %>
   <meta name="google-site-verification" content="<%= settings.google_site_verification %>">
   <% } %>
-  <% if (typeof settings !== 'undefined' && settings.adsense_client_id) { %>
+  <% if (activeAdsenseClient) { %>
   <!-- Google AdSense Account Verification for Instant Approval -->
-  <meta name="google-adsense-account" content="<%= settings.adsense_client_id %>">
+  <meta name="google-adsense-account" content="<%= activeAdsenseClient %>">
   <% } %>
 
   <!-- Open Graph / Facebook Meta Tags -->
   <meta property="og:type" content="<%= typeof post !== 'undefined' ? 'article' : 'website' %>">
-  <meta property="og:url" content="<%= canonicalUrl %>">
+  <meta property="og:url" content="<%= resolvedCanonicalUrl %>">
   <meta property="og:title" content="<%= typeof title !== 'undefined' ? title : 'Govt Exam Zone : Latest Govt Jobs & Results 2026' %>">
   <meta property="og:description" content="<%= activeMetaDesc %>">
   <meta property="og:image" content="<%= logoAbsolute %>">
@@ -50,7 +60,7 @@
   <!-- Twitter Meta Tags -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:site" content="@govtexamzone">
-  <meta name="twitter:url" content="<%= canonicalUrl %>">
+  <meta name="twitter:url" content="<%= resolvedCanonicalUrl %>">
   <meta name="twitter:title" content="<%= typeof title !== 'undefined' ? title : 'Govt Exam Zone : Latest Govt Jobs & Results 2026' %>">
   <meta name="twitter:description" content="<%= activeMetaDesc %>">
   <meta name="twitter:image" content="<%= logoAbsolute %>">
@@ -75,29 +85,22 @@
   <% } %>
 
   <!-- Stylesheet -->
-  <link rel="stylesheet" href="/css/style.css?v=20261126d">
-
-  <!-- High-Speed Menu Prefetching for Instant Navigation -->
-  <% ['latest-jobs', 'result', 'admit-card', 'answer-key', 'syllabus'].forEach(catSlug => { %>
-    <% if (typeof visibleCategories === 'undefined' || visibleCategories[catSlug] !== false) { %>
-  <link rel="prefetch" href="/category/<%= catSlug %>">
-    <% } %>
-  <% }); %>
+  <link rel="stylesheet" href="/css/style.css?v=20261211d">
 
   <!-- JSON-LD Schema.org Structured Data: WebSite -->
   <script type="application/ld+json">
-  {
+  <%- JSON.stringify({
     "@context": "https://schema.org",
     "@type": "WebSite",
-    "name": "<%= (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' %>",
+    "name": (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone',
     "alternateName": ["GovtExamZone", "Govt Exam Zone Official", "GEZ Official"],
-    "url": "<%= siteBase %>",
+    "url": siteBase,
     "potentialAction": {
       "@type": "SearchAction",
-      "target": "<%= siteBase %>/search?q={search_term_string}",
+      "target": siteBase + "/search?q={search_term_string}",
       "query-input": "required name=search_term_string"
     }
-  }
+  }) %>
   </script>
 
   <!-- JSON-LD Schema.org Structured Data: Organization -->
@@ -112,23 +115,25 @@
       if (settings.instagram_url) socialLinks.push(settings.instagram_url);
       if (settings.facebook_url) socialLinks.push(settings.facebook_url);
     }
+    const orgSchema = {
+      "@context": "https://schema.org",
+      "@type": "Organization",
+      "name": (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone',
+      "url": siteBase,
+      "logo": logoAbsolute,
+      "contactPoint": {
+        "@type": "ContactPoint",
+        "email": (typeof settings !== 'undefined' && settings.contact_email) ? settings.contact_email : 'contact.govtexamzone@gmail.com',
+        "contactType": "Customer Support",
+        "areaServed": "IN",
+        "availableLanguage": ["en", "hi"]
+      }
+    };
+    if (socialLinks.length > 0) {
+      orgSchema.sameAs = socialLinks;
+    }
   %>
-  {
-    "@context": "https://schema.org",
-    "@type": "Organization",
-    "name": "<%= (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone' %>",
-    "url": "<%= siteBase %>",
-    "logo": "<%= logoAbsolute %>",
-    "contactPoint": {
-      "@type": "ContactPoint",
-      "email": "<%= (typeof settings !== 'undefined' && settings.contact_email) ? settings.contact_email : 'contact.govtexamzone@gmail.com' %>",
-      "contactType": "Customer Support",
-      "areaServed": "IN",
-      "availableLanguage": ["en", "hi"]
-    }<% if (socialLinks.length > 0) { %>,
-    "sameAs": <%- JSON.stringify(socialLinks) %>
-    <% } %>
-  }
+  <%- JSON.stringify(orgSchema) %>
   </script>
 
   <%
@@ -148,9 +153,9 @@
   </script>
   <% } %>
 
-  <% if (typeof settings !== 'undefined' && settings.adsense_client_id) { %>
+  <% if (activeAdsenseClient) { %>
   <!-- Google AdSense Script -->
-  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=<%= settings.adsense_client_id %>" crossorigin="anonymous"></script>
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=<%= activeAdsenseClient %>" crossorigin="anonymous"></script>
   <% } %>
 
   <% if (typeof settings !== 'undefined' && settings.header_custom_code) { %>

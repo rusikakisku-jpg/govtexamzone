@@ -2,30 +2,40 @@ const crypto = require('crypto');
 const config = require('../config/env');
 const { getAdminUrl, isHttpsRequest } = require('../utils/adminHost');
 
-function getAllValidTokens() {
-  const secret = config.server.sessionSecret;
-  const validUsers = [
-    (config.admin.username || 'admin').toLowerCase(),
-    'admin',
-    'govtexamzone',
-    'govtexamzoneadmin',
-    'govtexamzoneofficial',
-    'admin@govtexamzone.com'
-  ];
-  return validUsers.map(u => crypto.createHmac('sha256', secret).update(u).digest('hex'));
+function getConfiguredAdminCredentials() {
+  const username = (config.admin.username || '').trim().toLowerCase();
+  const password = config.admin.password || '';
+  return { username, password };
 }
 
 function getExpectedToken() {
+  const { username, password } = getConfiguredAdminCredentials();
+  if (!username || !password) return '';
   const secret = config.server.sessionSecret;
-  const username = (config.admin.username || 'admin').toLowerCase();
-  return crypto.createHmac('sha256', secret).update(username).digest('hex');
+  const passDigest = crypto.createHash('sha256').update(password).digest('hex');
+  return crypto.createHmac('sha256', secret).update(`${username}:${passDigest}`).digest('hex');
+}
+
+function isValidAdminToken(token) {
+  if (!token || typeof token !== 'string') return false;
+  const expected = getExpectedToken();
+  if (!expected || token.length !== expected.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected));
+  } catch (e) {
+    return false;
+  }
+}
+
+function getAllValidTokens() {
+  const token = getExpectedToken();
+  return token ? [token] : [];
 }
 
 function requireAuth(req, res, next) {
   const token = req.cookies?.sr_admin_token;
-  const validTokens = getAllValidTokens();
 
-  if (token && validTokens.includes(token)) {
+  if (isValidAdminToken(token)) {
     req.isAdmin = true;
     res.locals.isAdmin = true;
     return next();
@@ -41,6 +51,7 @@ function requireAuth(req, res, next) {
 
 function setAuthCookie(res, req) {
   const token = getExpectedToken();
+  if (!token) return;
   res.cookie('sr_admin_token', token, {
     httpOnly: true,
     secure: isHttpsRequest(req),
@@ -61,6 +72,7 @@ function clearAuthCookie(res, req) {
 
 module.exports = {
   getAllValidTokens,
+  isValidAdminToken,
   requireAuth,
   setAuthCookie,
   clearAuthCookie

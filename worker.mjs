@@ -113,6 +113,7 @@ export default {
   async fetch(request, env, ctx) {
     try {
       globalThis.__CF_ENV__ = env;
+      globalThis.__CF_CTX__ = ctx;
       globalThis.__CF_PAGES__ = true;
       if (env) {
         if (env.DB) globalThis.DB = env.DB;
@@ -146,14 +147,13 @@ export default {
       }
 
       // 2. Check if this request can be served as a static asset via env.ASSETS (Pages / Workers Assets)
-      // On setup.govtexamzone.com, never serve public static robots.txt or sitemap.xml from ASSETS
-      const isSeoPublicFile = url.pathname === '/robots.txt' || url.pathname === '/sitemap.xml';
-      const isAsset = (!isSetupSubdomain || !isSeoPublicFile) && (
+      // Dynamic SEO/AdSense files (/robots.txt, /sitemap.xml, /ads.txt) are always served by Express + Edge Cache
+      const isSeoDynamicFile = url.pathname === '/robots.txt' || url.pathname === '/sitemap.xml' || url.pathname === '/ads.txt';
+      const isAsset = !isSeoDynamicFile && (
                       /\.[a-zA-Z0-9]+$/.test(url.pathname) ||
                       url.pathname.startsWith('/css/') ||
                       url.pathname.startsWith('/js/') ||
                       url.pathname.startsWith('/images/') ||
-                      isSeoPublicFile ||
                       url.pathname === '/manifest.json' ||
                       url.pathname === '/favicon.ico' ||
                       url.pathname === '/favicon.svg');
@@ -186,7 +186,45 @@ export default {
         } catch (e) {}
       }
 
-      return await handleExpressRequest(app, request);
+      // 3. Edge Cache for public GET pages (excluding /post/* so views always track in D1, and excluding admin/auth/api)
+      const isEdgeCacheablePath =
+        !isSetupSubdomain &&
+        request.method === 'GET' &&
+        !url.searchParams.has('preview') &&
+        !url.pathname.startsWith('/admin') &&
+        !url.pathname.startsWith('/author-portal') &&
+        !url.pathname.startsWith('/editor-portal') &&
+        !url.pathname.startsWith('/api') &&
+        !url.pathname.startsWith('/post/') &&
+        !url.pathname.startsWith('/search');
+
+      let edgeCache = null;
+      let edgeCacheKey = null;
+      if (isEdgeCacheablePath && typeof caches !== 'undefined' && caches.default) {
+        try {
+          edgeCache = caches.default;
+          edgeCacheKey = new Request(url.toString(), { method: 'GET' });
+          const cachedRes = await edgeCache.match(edgeCacheKey);
+          if (cachedRes) {
+            return cachedRes;
+          }
+        } catch (cacheLookupErr) {
+          edgeCache = null;
+        }
+      }
+
+      const response = await handleExpressRequest(app, request);
+      if (edgeCache && edgeCacheKey && response && response.status === 200) {
+        const cc = response.headers.get('cache-control') || '';
+        if (cc.includes('public') && cc.includes('s-maxage=')) {
+          try {
+            if (ctx && typeof ctx.waitUntil === 'function') {
+              ctx.waitUntil(edgeCache.put(edgeCacheKey, response.clone()));
+            }
+          } catch (cachePutErr) {}
+        }
+      }
+      return response;
     } catch (err) {
       console.error("Worker fetch exception:", err);
       return new Response(

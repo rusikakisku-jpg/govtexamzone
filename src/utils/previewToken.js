@@ -22,7 +22,7 @@ const {
  */
 function signPreviewToken(post) {
   if (!post || !post.id || !post.slug) return '';
-  const secret = config.server.sessionSecret || 'govtexamzone_secret_key_cloudflare_d1_r2';
+  const secret = config.server.sessionSecret;
   return crypto
     .createHmac('sha256', secret)
     .update(`draft-preview:${post.id}:${post.slug}`)

@@ -345,9 +345,9 @@
     <!-- Sign In Form -->
     <form id="adminLoginForm" action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/login" method="POST">
       
-      <!-- Username -->
+      <!-- Username or Email -->
       <div class="form-group">
-        <label for="username">Username</label>
+        <label for="username">Username or Email</label>
         <div class="input-box">
           <svg viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
           <input 
@@ -355,7 +355,7 @@
             id="username" 
             name="username" 
             class="input-control" 
-            placeholder="admin" 
+            placeholder="Enter admin username or email" 
             required 
             autofocus 
             autocomplete="username"
@@ -389,28 +389,7 @@
         <span>Sign In</span>
         <span>→</span>
       </button>
-
-      <!-- Minimal 1-Line Quick Access -->
-      <div class="quick-access-bar">
-        <div class="quick-access-info">
-          <span>Demo:</span>
-          <code>admin</code>
-          <span>/</span>
-          <code>govtexamzone@2026</code>
-        </div>
-        <button type="button" class="btn-autofill" id="quickFillBtn" title="Fill credentials & login">
-          ⚡ Auto-Fill
-        </button>
-      </div>
     </form>
-
-    <!-- Footer Links -->
-    <div class="card-footer">
-      <a href="<%= (typeof publicBase !== 'undefined' ? publicBase : '') %>/">← Return to Homepage</a>
-      <div class="security-note">
-        <span>🔒 256-Bit SSL Encrypted • D1 &amp; R2 Protected</span>
-      </div>
-    </div>
 
   </div>
 </div>
@@ -428,18 +407,6 @@
         pwdInput.type = 'password';
         pwdToggle.textContent = '👁️';
       }
-    });
-  }
-
-  // 1-Click Auto Fill & Submit
-  const quickFillBtn = document.getElementById('quickFillBtn');
-  const userField = document.getElementById('username');
-  const form = document.getElementById('adminLoginForm');
-  if (quickFillBtn && userField && pwdInput && form) {
-    quickFillBtn.addEventListener('click', () => {
-      userField.value = 'admin';
-      pwdInput.value = 'govtexamzone@2026';
-      form.submit();
     });
   }
 </script>

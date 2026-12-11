@@ -376,7 +376,7 @@ class D1Client {
 
       console.log('✅ Native Cloudflare D1 tables and indexes verified.');
 
-      // 2b. Safe column migration for existing Native D1 tables
+      // 2b. Safe column migration & initial sync only when tables were just created
       if (!allCoreTablesExist) {
         try {
           await nativeD1.prepare('ALTER TABLE posts ADD COLUMN article_content TEXT').run();
@@ -384,29 +384,29 @@ class D1Client {
         try {
           await nativeD1.prepare('ALTER TABLE posts ADD COLUMN thumbnail TEXT').run();
         } catch (colErr) {}
-      }
-      try {
-        await nativeD1.prepare(`
-          INSERT OR IGNORE INTO post_categories (post_id, category, display_title, bumped_at)
-          SELECT id, category, title, COALESCE(created_at, CURRENT_TIMESTAMP)
-          FROM posts WHERE category IS NOT NULL AND category != ''
-        `).run();
-      } catch (pcErr) {}
+        try {
+          await nativeD1.prepare(`
+            INSERT OR IGNORE INTO post_categories (post_id, category, display_title, bumped_at)
+            SELECT id, category, title, COALESCE(created_at, CURRENT_TIMESTAMP)
+            FROM posts WHERE category IS NOT NULL AND category != ''
+          `).run();
+        } catch (pcErr) {}
 
-      // 3. Check if marquees table has data; if empty, auto-seed initial Govt Exam Zone records (unless skip_auto_seed is enabled)
-      try {
-        const skipSeedRow = await nativeD1.prepare("SELECT value FROM settings WHERE key = 'skip_auto_seed'").first().catch(() => null);
-        if (!skipSeedRow || skipSeedRow.value !== '1') {
-          const countRow = await nativeD1.prepare('SELECT COUNT(*) as count FROM marquees').first();
-          if (!countRow || countRow.count === 0) {
-            console.log('🌱 Seeding initial Cloudflare D1 database records...');
-            const seedDatabase = require('./seed');
-            await seedDatabase();
-            console.log('🎉 Cloudflare D1 initial seeding complete!');
+        // 3. Check if marquees table has data; if empty, auto-seed initial Govt Exam Zone records (unless skip_auto_seed is enabled)
+        try {
+          const skipSeedRow = await nativeD1.prepare("SELECT value FROM settings WHERE key = 'skip_auto_seed'").first().catch(() => null);
+          if (!skipSeedRow || skipSeedRow.value !== '1') {
+            const countRow = await nativeD1.prepare('SELECT COUNT(*) as count FROM marquees').first();
+            if (!countRow || countRow.count === 0) {
+              console.log('🌱 Seeding initial Cloudflare D1 database records...');
+              const seedDatabase = require('./seed');
+              await seedDatabase();
+              console.log('🎉 Cloudflare D1 initial seeding complete!');
+            }
           }
+        } catch (seedCheckErr) {
+          console.warn('D1 auto-seed notice:', seedCheckErr.message);
         }
-      } catch (seedCheckErr) {
-        console.warn('D1 auto-seed notice:', seedCheckErr.message);
       }
     } catch (err) {
       console.warn('⚠️ Warning during native D1 schema check:', err.message);

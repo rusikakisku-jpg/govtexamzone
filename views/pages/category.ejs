@@ -57,11 +57,13 @@
               <a href="/post/<%= post.slug %>" style="font-weight: bold; color: var(--link-blue); font-size: 14.5px;">
                 <%= post.title %>
               </a>
-              <% if (post.department) { %>
-                <span style="color: #666; font-size: 12.5px;"> (<%= post.department %>)</span>
-              <% } %>
-              <% if (post.last_date) { %>
-                <span class="tag-badge tag-green" style="margin-left: 6px;">Last Date: <%= post.last_date %></span>
+              <% if (categorySlug !== 'syllabus') { %>
+                <% if (post.department) { %>
+                  <span style="color: #666; font-size: 12.5px;"> (<%= post.department %>)</span>
+                <% } %>
+                <% if (post.last_date) { %>
+                  <span class="tag-badge tag-green" style="margin-left: 6px;">Last Date: <%= post.last_date %></span>
+                <% } %>
               <% } %>
             </div>
           </li>

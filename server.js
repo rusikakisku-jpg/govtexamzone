@@ -161,6 +161,7 @@ app.use((req, res) => {
   res.status(404);
   res.render('pages/error', {
     title: '404 - Page Not Found | Govt Exam Zone',
+    metaRobots: 'noindex, nofollow',
     message: 'The page you are looking for does not exist on Govt Exam Zone.'
   }, (renderErr, html) => {
     if (renderErr) {
@@ -176,6 +177,7 @@ app.use((err, req, res, next) => {
   res.status(500);
   res.render('pages/error', {
     title: '500 - Server Error | Govt Exam Zone',
+    metaRobots: 'noindex, nofollow',
     message: err.message || 'An internal error occurred. Please try again later.'
   }, (renderErr, html) => {
     if (renderErr) {
@@ -192,7 +194,7 @@ if (typeof WebSocketPair === 'undefined' && !globalThis.__CF_ENV__ && !globalThi
     console.log(`=======================================================`);
     console.log(`✅ Govt Exam Zone Server running on http://localhost:${PORT}`);
     console.log(`🔒 Admin Panel available at http://localhost:${PORT}/admin`);
-    console.log(`   Default credentials: user=${config.admin.username}, pass=${config.admin.password}`);
+    console.log(`   Admin auth: ${config.admin.username && config.admin.password ? 'Configured via environment/secrets' : 'NOT configured (set ADMIN_USERNAME & ADMIN_PASSWORD)'}`);
     console.log(`💾 Cloudflare D1 Database: ${d1.isCloudflareD1 ? 'Connected (Remote)' : 'Active (Local SQLite emulation)'}`);
     console.log(`☁️ Cloudflare R2 Storage: ${config.cloudflare.r2.isConfigured ? 'Active (Remote Bucket)' : 'Fallback (Local /uploads)'}`);
     console.log(`=======================================================`);

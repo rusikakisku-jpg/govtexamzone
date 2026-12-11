@@ -175,7 +175,9 @@ async function cleanupPostRelations(postId) {
  */
 async function fetchCategoryPosts(categorySlug, limit = 15, offset = 0) {
   return await d1.prepare(`
-    SELECT p.*, COALESCE(NULLIF(pc.display_title, ''), p.title) AS title, pc.bumped_at
+    SELECT p.id, p.slug, p.category, p.department, p.post_date, p.last_date,
+           p.is_featured, p.status, p.created_at,
+           COALESCE(NULLIF(pc.display_title, ''), p.title) AS title, pc.bumped_at
     FROM post_categories pc
     INNER JOIN posts p ON p.id = pc.post_id
     WHERE pc.category = ? AND p.status = 'active'

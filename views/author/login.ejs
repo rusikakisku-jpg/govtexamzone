@@ -307,7 +307,7 @@
               id="identifier" 
               name="identifier" 
               class="form-input" 
-              placeholder="e.g. editor@govtexamzone.com or editorial-team" 
+              placeholder="Enter your email or username" 
               required
               autocomplete="username"
               autofocus
@@ -336,23 +336,6 @@
         </button>
       </form>
 
-      <!-- Quick 1-Click Fill Chips -->
-      <div class="quick-logins-box">
-        <div class="quick-title">
-          <span>⚡ Quick 1-Click Demo Logins</span>
-          <span style="font-size: 11px; text-transform: none; color: #64748b;">Click to populate</span>
-        </div>
-        <div class="quick-chips-wrap">
-          <button type="button" class="author-chip-btn" onclick="fillAuthor('editor@govtexamzone.com', 'editor@2026')">
-            <div>
-              <b style="color: #60a5fa;">🛡️ Mangal (Senior Editor Lead)</b>
-              <div style="font-size: 11px; color: #94a3b8;">editor@govtexamzone.com</div>
-            </div>
-            <span style="background: rgba(37,99,235,0.2); color: #93c5fd; font-size: 11px; padding: 2px 7px; border-radius: 4px;">Fill Login</span>
-          </button>
-        </div>
-      </div>
-
       <div class="portal-footer-links">
         <a href="/">← Main Website</a>
         <span>•</span>
@@ -374,11 +357,6 @@
           toggleBtn.textContent = '👁️';
         }
       });
-    }
-
-    function fillAuthor(email, pass) {
-      document.getElementById('identifier').value = email;
-      document.getElementById('password').value = pass;
     }
   </script>
 </body>

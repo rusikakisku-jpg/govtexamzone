@@ -1,77 +1,115 @@
 <%- include('../partials/header') %>
 <%- include('../partials/subheader') %>
 
-<!-- Schema.org JSON-LD Structured Data for Google Job Indexing -->
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "JobPosting",
-  "title": "<%= post.title.replace(/"/g, '\\"') %>",
-  "description": "<%= (post.short_desc || post.title).replace(/"/g, '\\"') %>",
-  "datePosted": "<%= post.created_at ? new Date(post.created_at).toISOString() : new Date().toISOString() %>",
-  <% 
-    let validDate = new Date(new Date().getFullYear() + 1, 11, 31, 23, 59, 59).toISOString();
-    if (post.last_date) {
-      try {
-        const parsed = new Date(post.last_date);
-        if (!isNaN(parsed.getTime())) {
-          validDate = parsed.toISOString();
+<!-- Schema.org JSON-LD Structured Data for Google Indexing -->
+<%
+  const detailDomain = (typeof settings !== 'undefined' && settings.site_domain)
+    ? (settings.site_domain.startsWith('http') ? settings.site_domain.replace(/\/$/, '') : 'https://' + settings.site_domain.replace(/\/$/, ''))
+    : 'https://govtexamzone.com';
+  const detailSiteTitle = (typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone';
+  const detailPostUrl = detailDomain + '/post/' + post.slug;
+  const detailCleanTitle = post.title || '';
+  const detailCleanDesc = (post.short_desc || post.title || '').replace(/\s+/g, ' ').trim();
+  const parsedCreated = post.created_at ? new Date(post.created_at) : new Date();
+  const detailDatePosted = isNaN(parsedCreated.getTime()) ? new Date().toISOString() : parsedCreated.toISOString();
+  const parsedUpdated = post.updated_at ? new Date(post.updated_at) : parsedCreated;
+  const detailDateModified = isNaN(parsedUpdated.getTime()) ? detailDatePosted : parsedUpdated.toISOString();
+  const detailPostImage = (post.thumbnail && post.thumbnail.trim())
+    ? (post.thumbnail.trim().startsWith('http') ? post.thumbnail.trim() : detailDomain + post.thumbnail.trim())
+    : detailDomain + '/images/gez-logo.svg';
+
+  let validDate = new Date(new Date().getFullYear() + 1, 11, 31, 23, 59, 59).toISOString();
+  if (post.last_date) {
+    try {
+      const parsed = new Date(post.last_date);
+      if (!isNaN(parsed.getTime())) {
+        validDate = parsed.toISOString();
+      }
+    } catch (e) {}
+  }
+
+  const primarySchema = (post.category === 'latest-jobs')
+    ? {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": detailCleanTitle,
+        "description": detailCleanDesc,
+        "datePosted": detailDatePosted,
+        "validThrough": validDate,
+        "url": detailPostUrl,
+        "hiringOrganization": {
+          "@type": "Organization",
+          "name": post.department || 'Government Recruitment Board',
+          "sameAs": post.official_website_url || detailDomain
+        },
+        "author": {
+          "@type": "Organization",
+          "name": detailSiteTitle,
+          "url": detailDomain
+        },
+        "jobLocation": {
+          "@type": "Place",
+          "address": {
+            "@type": "PostalAddress",
+            "addressCountry": "IN"
+          }
+        },
+        "employmentType": "FULL_TIME"
+      }
+    : {
+        "@context": "https://schema.org",
+        "@type": "NewsArticle",
+        "headline": detailCleanTitle.slice(0, 110),
+        "description": detailCleanDesc,
+        "image": [detailPostImage],
+        "datePublished": detailDatePosted,
+        "dateModified": detailDateModified,
+        "author": {
+          "@type": "Person",
+          "name": (typeof author !== 'undefined' && author && author.name) ? author.name : 'Mangal'
+        },
+        "publisher": {
+          "@type": "Organization",
+          "name": detailSiteTitle,
+          "url": detailDomain
+        },
+        "mainEntityOfPage": {
+          "@type": "WebPage",
+          "@id": detailPostUrl
         }
-      } catch(e) {}
-    }
-  %>
-  "validThrough": "<%= validDate %>",
-  "hiringOrganization": {
-    "@type": "Organization",
-    "name": "<%= (post.department || 'Government Recruitment Board').replace(/"/g, '\\"') %>",
-    "sameAs": "<%= post.official_website_url || ((typeof settings !== 'undefined' && settings.site_domain) ? (settings.site_domain.startsWith('http') ? settings.site_domain : 'https://' + settings.site_domain) : 'https://govtexamzone.com') %>"
-  },
-  "author": {
-    "@type": "Organization",
-    "name": <%- JSON.stringify((typeof settings !== 'undefined' && settings.site_title) ? settings.site_title : 'Govt Exam Zone') %>,
-    "url": <%- JSON.stringify(((typeof settings !== 'undefined' && settings.site_domain) ? (settings.site_domain.startsWith('http') ? settings.site_domain : 'https://' + settings.site_domain) : 'https://govtexamzone.com')) %>
-  },
-  "jobLocation": {
-    "@type": "Place",
-    "address": {
-      "@type": "PostalAddress",
-      "addressCountry": "IN"
-    }
-  },
-  "employmentType": "FULL_TIME"
-}
+      };
+
+  const breadcrumbSchema = {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "Home",
+        "item": detailDomain
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": catInfo.name || post.category,
+        "item": detailDomain + "/category/" + post.category
+      },
+      {
+        "@type": "ListItem",
+        "position": 3,
+        "name": detailCleanTitle
+      }
+    ]
+  };
+%>
+<script type="application/ld+json">
+<%- JSON.stringify(primarySchema) %>
 </script>
 
 <!-- Schema.org JSON-LD BreadcrumbList -->
 <script type="application/ld+json">
-<%
-  const detailDomain = (typeof settings !== 'undefined' && settings.site_domain) 
-    ? (settings.site_domain.startsWith('http') ? settings.site_domain.replace(/\/$/, '') : 'https://' + settings.site_domain.replace(/\/$/, ''))
-    : 'https://govtexamzone.com';
-%>
-{
-  "@context": "https://schema.org",
-  "@type": "BreadcrumbList",
-  "itemListElement": [
-    {
-      "@type": "ListItem",
-      "position": 1,
-      "name": "Home",
-      "item": "<%= detailDomain %>"
-    },
-    {
-      "@type": "ListItem",
-      "position": 2,
-      "name": "<%= (catInfo.name || post.category).replace(/"/g, '\\"') %>",
-      "item": "<%= detailDomain %>/category/<%= post.category %>"
-    },
-    {
-      "@type": "ListItem",
-      "position": 3,
-      "name": "<%= post.title.replace(/"/g, '\\"') %>"
-    }
-  ]
-}
+<%- JSON.stringify(breadcrumbSchema) %>
 </script>
 
 <% const activeDetailLayout = (typeof settings !== 'undefined' && settings.post_detail_layout === 'blog_2col') ? 'blog_2col' : 'classic'; %>
@@ -106,6 +144,7 @@
 
       <!-- Left Main Article Area -->
       <div class="gez-blog-content-area">
+        <!--email_off-->
         <article class="gez-article-wrap">
           <!-- Breadcrumb -->
           <div class="detail-breadcrumb" style="margin-bottom: 12px;">
@@ -192,15 +231,13 @@
                 <% relatedPosts.forEach(rel => { %>
                   <li style="padding: 8px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
                     <a href="/post/<%= rel.slug %>" style="font-weight: 700; color: #1d4ed8; font-size: 13.5px; text-decoration: none;"><%= rel.title %></a>
-                    <% if (rel.post_date) { %>
-                      <span style="font-size: 11.5px; color: #64748b; white-space: nowrap;"><%= rel.post_date %></span>
-                    <% } %>
                   </li>
                 <% }) %>
               </ul>
             </div>
           <% } %>
         </article>
+        <!--/email_off-->
       </div>
 
       <!-- Right Sidebar (320px) -->
@@ -232,11 +269,7 @@
           <ul class="gez-sidebar-posts-list">
             <% recentPosts.forEach(p => { %>
               <li class="gez-sidebar-post-item">
-                <div class="gez-sidebar-post-badge">
-                  <%= (categories[p.category] && categories[p.category].name) ? categories[p.category].name : p.category %>
-                </div>
                 <a href="/post/<%= p.slug %>" class="gez-sidebar-post-title"><%= p.title %></a>
-                <span class="gez-sidebar-post-date"><%= p.post_date || formatDate(p.created_at) %></span>
               </li>
             <% }) %>
           </ul>
@@ -250,14 +283,7 @@
           <ul class="gez-sidebar-posts-list">
             <% popularPosts.forEach(p => { %>
               <li class="gez-sidebar-post-item">
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px;">
-                  <span class="gez-sidebar-post-badge" style="margin-bottom: 0;">
-                    <%= (categories[p.category] && categories[p.category].name) ? categories[p.category].name : p.category %>
-                  </span>
-                  <span style="font-size: 11px; color: #64748b; font-weight: 600;">👁️ <%= p.views || 0 %></span>
-                </div>
                 <a href="/post/<%= p.slug %>" class="gez-sidebar-post-title"><%= p.title %></a>
-                <span class="gez-sidebar-post-date"><%= p.post_date || formatDate(p.created_at) %></span>
               </li>
             <% }) %>
           </ul>
@@ -268,17 +294,10 @@
         <div class="gez-widget">
           <h3 class="gez-widget-title">Categories</h3>
           <ul class="gez-sidebar-cat-list">
-            <%
-              const countMap = {};
-              if (typeof categoryCounts !== 'undefined' && Array.isArray(categoryCounts)) {
-                categoryCounts.forEach(c => { countMap[c.category] = c.count; });
-              }
-            %>
             <% Object.keys(categories).forEach(catKey => { %>
               <% if (typeof visibleCategories === 'undefined' || visibleCategories[catKey] !== false) { %>
                 <li class="gez-sidebar-cat-item">
                   <a href="/category/<%= catKey %>" class="gez-sidebar-cat-link"><%= categories[catKey].name %></a>
-                  <span class="gez-sidebar-cat-count"><%= countMap[catKey] || 0 %></span>
                 </li>
               <% } %>
             <% }) %>
@@ -295,6 +314,7 @@
      MODE 1: CLASSIC SARKARI SINGLE-COLUMN LAYOUT (Default)
      ============================================================ -->
 <main class="container detail-page-container">
+  <!--email_off-->
   <article class="post-detail-wrapper">
     <!-- Breadcrumb -->
     <div class="detail-breadcrumb">
@@ -329,15 +349,13 @@
           <% relatedPosts.forEach(rel => { %>
             <li>
               <a href="/post/<%= rel.slug %>" style="font-weight: 600;"><%= rel.title %></a>
-              <% if (rel.post_date) { %>
-                <span style="font-size: 12px; color: #777;"> - <%= rel.post_date %></span>
-              <% } %>
             </li>
           <% }) %>
         </ul>
       </div>
     <% } %>
   </article>
+  <!--/email_off-->
 </main>
 <% } %>
 

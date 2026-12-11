@@ -61,8 +61,14 @@ async function seedDatabase() {
       ];
 
       for (const a of initialAuthors) {
+        const crypto = require('crypto');
         const { hashPassword } = require('../middleware/authorAuth');
-        const defaultPassword = (a.slug === 'mangal' || a.slug === 'editorial-team') ? 'editor@2026' : 'author@2026';
+        const cfEnv = globalThis.__CF_ENV__ || {};
+        const isEditor = (a.slug === 'mangal' || a.slug === 'editorial-team');
+        const envPass = isEditor
+          ? (process.env.EDITOR_DEFAULT_PASSWORD || cfEnv.EDITOR_DEFAULT_PASSWORD || '')
+          : (process.env.AUTHOR_DEFAULT_PASSWORD || cfEnv.AUTHOR_DEFAULT_PASSWORD || '');
+        const defaultPassword = envPass.trim() || crypto.randomBytes(16).toString('hex');
         const passwordHash = hashPassword(defaultPassword);
         await d1.prepare(`
           INSERT INTO authors (name, slug, role, email, password_hash, bio, qualification, experience, avatar_url, telegram_url, is_active)
@@ -72,17 +78,23 @@ async function seedDatabase() {
       console.log('✅ Authors seeded successfully.');
     }
 
-    // Backfill default passwords for existing authors missing password
+    // Backfill secure random/env passwords for existing authors missing password
     try {
+      const crypto = require('crypto');
       const { hashPassword } = require('../middleware/authorAuth');
+      const cfEnv = globalThis.__CF_ENV__ || {};
       const authorsWithoutPass = await d1.prepare("SELECT id, slug, email FROM authors WHERE password_hash IS NULL OR password_hash = ''").all();
       if (authorsWithoutPass && authorsWithoutPass.length > 0) {
         for (const a of authorsWithoutPass) {
-          const defPass = (a.slug === 'mangal' || a.slug === 'editorial-team' || a.email === 'editor@govtexamzone.com') ? 'editor@2026' : 'author@2026';
+          const isEditor = (a.slug === 'mangal' || a.slug === 'editorial-team' || a.email === 'editor@govtexamzone.com');
+          const envPass = isEditor
+            ? (process.env.EDITOR_DEFAULT_PASSWORD || cfEnv.EDITOR_DEFAULT_PASSWORD || '')
+            : (process.env.AUTHOR_DEFAULT_PASSWORD || cfEnv.AUTHOR_DEFAULT_PASSWORD || '');
+          const defPass = envPass.trim() || crypto.randomBytes(16).toString('hex');
           const pHash = hashPassword(defPass);
           await d1.prepare('UPDATE authors SET password_hash = ? WHERE id = ?').bind(pHash, a.id).run();
         }
-        console.log('✅ Set default passwords for authors.');
+        console.log('✅ Initialized password hashes for authors.');
       }
     } catch (passErr) {
       console.warn('Password backfill note:', passErr.message);

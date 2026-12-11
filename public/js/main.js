@@ -23,7 +23,6 @@ document.addEventListener('DOMContentLoaded', function() {
         mobileSearchBtn.classList.remove('active');
         mobileSearchBtn.setAttribute('aria-expanded', 'false');
       }
-      if (typeof window.__syncHeaderSpacer === 'function') window.__syncHeaderSpacer();
     };
 
     closeMenu = function() {
@@ -40,7 +39,6 @@ document.addEventListener('DOMContentLoaded', function() {
       if (searchDropdown) {
         searchDropdown.style.display = 'none';
       }
-      if (typeof window.__syncHeaderSpacer === 'function') window.__syncHeaderSpacer();
     };
 
     toggleBtn.addEventListener('click', function(e) {
@@ -84,16 +82,69 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   }
 
-  // Instant Menu Navigation Hover/Touch Prefetching for Lightning-Fast Page Transitions
-  const prefetchedNavUrls = new Set();
-  function prefetchNavUrl(url) {
-    if (!url || url.startsWith('javascript') || prefetchedNavUrls.has(url)) return;
-    prefetchedNavUrls.add(url);
-    const prefetchLink = document.createElement('link');
-    prefetchLink.rel = 'prefetch';
-    prefetchLink.href = url;
-    prefetchLink.as = 'document';
-    document.head.appendChild(prefetchLink);
+  // Instant Menu Navigation In-Memory Cache & Prefetching
+  const SPA_CACHE_TTL = 60 * 1000; // 60s
+  const SPA_CACHE_MAX = 20;
+  const pageCache = new Map();
+  const inFlightPrefetches = new Map();
+  let activeNavController = null;
+
+  function isCacheableSpaPath(pathname, search) {
+    if (search) return false;
+    return (
+      pathname === '/' ||
+      pathname.startsWith('/category/') ||
+      pathname === '/about-us' ||
+      pathname === '/faq' ||
+      pathname === '/contact-us' ||
+      pathname === '/privacy-policy' ||
+      pathname === '/terms-conditions' ||
+      pathname === '/disclaimer'
+    );
+  }
+
+  function getCachedPage(href) {
+    const entry = pageCache.get(href);
+    if (!entry) return null;
+    if (Date.now() - entry.ts > SPA_CACHE_TTL) {
+      pageCache.delete(href);
+      return null;
+    }
+    return entry.html;
+  }
+
+  function setCachedPage(href, html) {
+    if (pageCache.size >= SPA_CACHE_MAX) {
+      const oldestKey = pageCache.keys().next().value;
+      if (oldestKey) pageCache.delete(oldestKey);
+    }
+    pageCache.set(href, { html, ts: Date.now() });
+  }
+
+  function prefetchNavUrl(rawUrl) {
+    if (!rawUrl || rawUrl.startsWith('javascript')) return;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl, window.location.origin);
+    } catch (e) {
+      return;
+    }
+    if (parsed.origin !== window.location.origin) return;
+    if (!isCacheableSpaPath(parsed.pathname, parsed.search)) return;
+    const fullHref = parsed.href;
+    if (fullHref === window.location.href || getCachedPage(fullHref) || inFlightPrefetches.has(fullHref)) return;
+
+    const p = fetch(fullHref, { credentials: 'same-origin' })
+      .then(res => (res.ok ? res.text() : null))
+      .then(html => {
+        if (html) setCachedPage(fullHref, html);
+        return html;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inFlightPrefetches.delete(fullHref);
+      });
+    inFlightPrefetches.set(fullHref, p);
   }
 
   document.querySelectorAll('.nav-menu a, .site-header a').forEach(function(link) {
@@ -103,6 +154,24 @@ document.addEventListener('DOMContentLoaded', function() {
       link.addEventListener('touchstart', function() { prefetchNavUrl(href); }, { passive: true });
     }
   });
+
+  // Gently pre-warm main menu category pages when browser is idle after initial load
+  window.addEventListener('load', function() {
+    const runIdleWarmup = function() {
+      const menuLinks = document.querySelectorAll('#primaryNavMenu > li > a[href^="/"]');
+      menuLinks.forEach(function(link, idx) {
+        const href = link.getAttribute('href');
+        if (href) {
+          setTimeout(function() { prefetchNavUrl(href); }, idx * 120);
+        }
+      });
+    };
+    if ('requestIdleCallback' in window) {
+      window.requestIdleCallback(runIdleWarmup, { timeout: 2500 });
+    } else {
+      setTimeout(runIdleWarmup, 800);
+    }
+  }, { once: true });
 
   // More Navigation Dropdown Handler (Click to Toggle on Desktop & Mobile)
   const moreToggle = document.getElementById('moreDropdownToggle');
@@ -308,86 +377,156 @@ document.addEventListener('DOMContentLoaded', function() {
     });
   }
 
-  async function loadPageContent(href, pushHistory) {
-    try {
-      const res = await fetch(href, { credentials: 'same-origin' });
-      if (!res.ok) {
-        window.location.href = href;
-        return;
-      }
-      const htmlText = await res.text();
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(htmlText, 'text/html');
+  function setProgressBar(visible) {
+    let bar = document.getElementById('oaTopProgressBar');
+    if (!bar && visible) {
+      bar = document.createElement('div');
+      bar.id = 'oaTopProgressBar';
+      bar.style.cssText = 'position:fixed;top:0;left:0;height:3px;width:0;background:#f5b300;z-index:1000000;transition:width 0.25s ease,opacity 0.2s ease;pointer-events:none;';
+      document.body.appendChild(bar);
+    }
+    if (!bar) return;
+    if (visible) {
+      bar.style.opacity = '1';
+      bar.style.width = '75%';
+    } else {
+      bar.style.width = '100%';
+      setTimeout(() => {
+        bar.style.opacity = '0';
+        setTimeout(() => { bar.style.width = '0'; }, 180);
+      }, 80);
+    }
+  }
 
-      // Update page title
-      if (doc.title) {
-        document.title = doc.title;
-      }
+  function applySwappedPage(htmlText, href, pushHistory) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(htmlText, 'text/html');
 
-      // Update canonical link if present
-      const newCanonical = doc.querySelector('link[rel="canonical"]');
-      const curCanonical = document.querySelector('link[rel="canonical"]');
-      if (newCanonical && curCanonical) {
-        curCanonical.href = newCanonical.href;
-      }
+    // Update page title
+    if (doc.title) {
+      document.title = doc.title;
+    }
 
-      // Swap pageContentWrapper
-      const newWrapper = doc.getElementById('pageContentWrapper');
-      const curWrapper = document.getElementById('pageContentWrapper');
-      if (newWrapper && curWrapper) {
-        curWrapper.innerHTML = newWrapper.innerHTML;
-      } else {
-        window.location.href = href;
-        return;
-      }
+    // Update canonical link if present
+    const newCanonical = doc.querySelector('link[rel="canonical"]');
+    const curCanonical = document.querySelector('link[rel="canonical"]');
+    if (newCanonical && curCanonical) {
+      curCanonical.href = newCanonical.href;
+    }
 
-      // Update active nav menu links
-      const curPath = new URL(href, window.location.origin).pathname;
-      document.querySelectorAll('#primaryNavMenu a').forEach(function(link) {
-        const linkPath = new URL(link.href, window.location.origin).pathname;
-        if (linkPath === '/' && curPath === '/') {
-          link.classList.add('active');
-        } else if (linkPath !== '/' && curPath.startsWith(linkPath)) {
-          link.classList.add('active');
-        } else {
-          link.classList.remove('active');
-        }
-      });
-
-      // Close mobile menu if open
-      if (typeof closeMenu === 'function') {
-        closeMenu();
-      }
-
-      // Hide search results dropdown if open
-      if (searchResultsDropdown) {
-        searchResultsDropdown.style.display = 'none';
-      }
-
-      // Re-attach marquee listeners on newly loaded page
-      document.querySelectorAll('marquee').forEach(m => {
-        m.addEventListener('mouseover', () => m.stop());
-        m.addEventListener('mouseout', () => m.start());
-      });
-
-      if (pushHistory) {
-        history.pushState({}, '', href);
-      }
-
-      // Notify Google Analytics (GA4) on seamless SPA navigation page views
-      if (typeof window.gtag === 'function' && window.__GA_MEASUREMENT_ID) {
-        try {
-          const parsedNav = new URL(href, window.location.origin);
-          window.gtag('config', window.__GA_MEASUREMENT_ID, {
-            page_path: parsedNav.pathname + parsedNav.search,
-            page_title: document.title
-          });
-        } catch (gaErr) {}
-      }
-
-      window.scrollTo({ top: 0 });
-    } catch (err) {
+    // Swap pageContentWrapper
+    const newWrapper = doc.getElementById('pageContentWrapper');
+    const curWrapper = document.getElementById('pageContentWrapper');
+    if (newWrapper && curWrapper) {
+      curWrapper.innerHTML = newWrapper.innerHTML;
+    } else {
       window.location.href = href;
+      return;
+    }
+
+    // Update active nav menu links
+    const curPath = new URL(href, window.location.origin).pathname;
+    document.querySelectorAll('#primaryNavMenu a').forEach(function(link) {
+      const linkPath = new URL(link.href, window.location.origin).pathname;
+      if (linkPath === '/' && curPath === '/') {
+        link.classList.add('active');
+      } else if (linkPath !== '/' && curPath.startsWith(linkPath)) {
+        link.classList.add('active');
+      } else {
+        link.classList.remove('active');
+      }
+    });
+
+    // Hide search results dropdown if open
+    if (searchResultsDropdown) {
+      searchResultsDropdown.style.display = 'none';
+    }
+
+    // Re-attach marquee listeners on newly loaded page
+    document.querySelectorAll('marquee').forEach(m => {
+      m.addEventListener('mouseover', () => m.stop());
+      m.addEventListener('mouseout', () => m.start());
+    });
+
+    if (pushHistory) {
+      history.pushState({}, '', href);
+    }
+
+    // Notify Google Analytics (GA4) on seamless SPA navigation page views
+    if (typeof window.gtag === 'function' && window.__GA_MEASUREMENT_ID) {
+      try {
+        const parsedNav = new URL(href, window.location.origin);
+        window.gtag('config', window.__GA_MEASUREMENT_ID, {
+          page_path: parsedNav.pathname + parsedNav.search,
+          page_title: document.title
+        });
+      } catch (gaErr) {}
+    }
+
+    window.scrollTo({ top: 0 });
+  }
+
+  async function loadPageContent(href, pushHistory) {
+    // Close mobile menu immediately so UI responds on tap before network completes
+    if (typeof closeMenu === 'function') {
+      closeMenu();
+    }
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(href, window.location.origin);
+    } catch (e) {
+      window.location.href = href;
+      return;
+    }
+
+    const canCache = isCacheableSpaPath(parsedUrl.pathname, parsedUrl.search);
+    if (canCache) {
+      const cachedHtml = getCachedPage(parsedUrl.href);
+      if (cachedHtml) {
+        applySwappedPage(cachedHtml, parsedUrl.href, pushHistory);
+        return;
+      }
+    }
+
+    if (activeNavController) {
+      activeNavController.abort();
+    }
+    const controller = new AbortController();
+    activeNavController = controller;
+
+    let progressTimer = setTimeout(() => setProgressBar(true), 80);
+
+    try {
+      let htmlText = null;
+      if (inFlightPrefetches.has(parsedUrl.href)) {
+        htmlText = await inFlightPrefetches.get(parsedUrl.href);
+      }
+      if (!htmlText) {
+        const res = await fetch(parsedUrl.href, {
+          credentials: 'same-origin',
+          signal: controller.signal
+        });
+        if (!res.ok) {
+          window.location.href = parsedUrl.href;
+          return;
+        }
+        htmlText = await res.text();
+        if (canCache && htmlText) {
+          setCachedPage(parsedUrl.href, htmlText);
+        }
+      }
+      if (activeNavController !== controller) return;
+      applySwappedPage(htmlText, parsedUrl.href, pushHistory);
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      window.location.href = href;
+    } finally {
+      clearTimeout(progressTimer);
+      setProgressBar(false);
+      if (activeNavController === controller) {
+        activeNavController = null;
+      }
     }
   }
 
