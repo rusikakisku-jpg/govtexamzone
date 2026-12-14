@@ -24,10 +24,32 @@
   <!-- Direct File Upload Form -->
   <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 18px; margin-bottom: 25px;">
     <h3 style="margin-top: 0; font-size: 15px;">Upload Document / PDF to Storage</h3>
-    <form action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/r2/upload" method="POST" enctype="multipart/form-data" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-      <input type="file" name="file" class="form-control" style="max-width: 380px;" required accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp">
-      <button type="submit" class="btn btn-primary">Upload to Storage</button>
+    <p style="font-size: 12px; color: #475569; margin: 0 0 12px 0;">
+      Large PDF / Document supported: files &gt; 10 MB automatically upload in 6 MB chunks and merge in storage with live % progress.
+    </p>
+    <form id="r2UploadForm" data-admin-base="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>" action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/r2/upload" method="POST" enctype="multipart/form-data" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+      <input type="file" id="r2FileInput" name="file" class="form-control" style="max-width: 380px;" required accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp">
+      <button type="submit" id="r2UploadSubmitBtn" class="btn btn-primary">Upload to Storage</button>
     </form>
+
+    <!-- Live Upload Progress Box -->
+    <div id="r2ProgressWrap" style="display: none; margin-top: 14px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+        <span id="r2ProgressFileName" style="font-size: 13px; font-weight: 700; color: #0f172a; word-break: break-word;"></span>
+        <span id="r2ProgressPercent" style="font-size: 16px; font-weight: 800; color: #ab183d;">0%</span>
+      </div>
+      <div style="width: 100%; height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-bottom: 8px;">
+        <div id="r2ProgressBar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #ab183d, #e11d48); transition: width 0.2s ease;"></div>
+      </div>
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #475569;">
+        <span id="r2ProgressStatus">Starting upload...</span>
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <span id="r2ProgressBytes">0.0 MB / 0.0 MB</span>
+          <button type="button" id="r2CancelUploadBtn" class="btn btn-danger btn-sm" style="padding: 3px 10px; font-size: 11.5px;">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <div id="r2UploadFeedback" style="display: none; margin-top: 10px; padding: 10px 12px; border: 1px solid; border-radius: 6px; font-size: 13px; font-weight: 600;"></div>
   </div>
 
   <!-- Uploaded Files List -->

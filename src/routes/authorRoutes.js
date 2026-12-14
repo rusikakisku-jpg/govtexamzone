@@ -12,7 +12,7 @@ const {
   getAuthorFromToken
 } = require('../middleware/authorAuth');
 const { slugify, CATEGORIES, safeJsonParse, formatDate } = require('../utils/helpers');
-const { saveUploadedAsset } = require('../utils/uploadHelper');
+const { saveUploadedAsset, mountMultipartUploadRoutes } = require('../utils/uploadHelper');
 const { getPostCategoryMap, syncPostCategoriesOnSave } = require('../utils/postCategoryManager');
 const {
   buildDraftPreviewUrl,
@@ -692,5 +692,8 @@ router.post('/r2/upload-json', upload.single('file'), async (req, res) => {
     res.status(500).json({ error: err.message || 'Image upload failed' });
   }
 });
+
+// Chunked Multipart R2 Upload Routes (for large PDFs / documents with live progress)
+mountMultipartUploadRoutes(router, express);
 
 module.exports = router;

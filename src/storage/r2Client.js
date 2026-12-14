@@ -1,6 +1,16 @@
 const fs = require('fs');
 const path = require('path');
-const { S3Client, PutObjectCommand, DeleteObjectCommand, ListObjectsV2Command } = require('@aws-sdk/client-s3');
+const crypto = require('crypto');
+const {
+  S3Client,
+  PutObjectCommand,
+  DeleteObjectCommand,
+  ListObjectsV2Command,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand
+} = require('@aws-sdk/client-s3');
 const config = require('../config/env');
 
 const LOCAL_UPLOADS_DIR = path.resolve('uploads');
@@ -63,6 +73,221 @@ class R2Client {
       .replace(/[^a-z0-9._-]/g, '-')
       .replace(/-+/g, '-');
     return `${timestamp}-${cleanName}`;
+  }
+
+  // Validate safe flat object key (no path traversal)
+  isSafeFileKey(fileKey) {
+    return typeof fileKey === 'string' && /^[a-zA-Z0-9._-]+$/.test(fileKey) && !fileKey.includes('..');
+  }
+
+  // Resolve public file URL for a stored key
+  resolveFileUrl(fileKey, isLocal = false) {
+    if (isLocal) {
+      return `/uploads/${fileKey}`;
+    }
+    const nativeR2 = this.getNativeR2();
+    if (nativeR2) {
+      const publicBase = config.cloudflare.r2.publicUrl || '/uploads';
+      return `${publicBase}/${fileKey}`;
+    }
+    const publicBase = config.cloudflare.r2.publicUrl ||
+      `https://${config.cloudflare.r2.bucketName}.${config.cloudflare.r2.accountId}.r2.cloudflarestorage.com`;
+    return `${publicBase}/${fileKey}`;
+  }
+
+  // Resolve safe local chunk staging directory
+  getLocalChunkDir(uploadId) {
+    if (typeof uploadId !== 'string' || !/^local-[a-f0-9]{24}$/.test(uploadId)) {
+      throw new Error('Invalid local upload session ID');
+    }
+    return path.join(LOCAL_UPLOADS_DIR, '.chunks', uploadId);
+  }
+
+  // Start a multipart upload (R2 Native -> R2 S3 -> Local disk staging)
+  async createMultipartUpload(originalName, mimeType) {
+    const fileKey = this.generateFileKey(originalName);
+    const resolvedMime = mimeType || 'application/octet-stream';
+
+    const nativeR2 = this.getNativeR2();
+    if (nativeR2 && typeof nativeR2.createMultipartUpload === 'function') {
+      const upload = await nativeR2.createMultipartUpload(fileKey, {
+        httpMetadata: { contentType: resolvedMime }
+      });
+      return { uploadId: upload.uploadId, fileKey, storageType: 'r2' };
+    }
+
+    if (this.isR2Configured && this.s3Client) {
+      const command = new CreateMultipartUploadCommand({
+        Bucket: config.cloudflare.r2.bucketName,
+        Key: fileKey,
+        ContentType: resolvedMime
+      });
+      const response = await this.s3Client.send(command);
+      return { uploadId: response.UploadId, fileKey, storageType: 'r2' };
+    }
+
+    const uploadId = `local-${crypto.randomBytes(12).toString('hex')}`;
+    const chunkDir = this.getLocalChunkDir(uploadId);
+    fs.mkdirSync(chunkDir, { recursive: true });
+    return { uploadId, fileKey, storageType: 'local' };
+  }
+
+  // Upload a single part/chunk into an active multipart upload
+  async uploadMultipartPart(fileKey, uploadId, partNumber, buffer) {
+    if (!this.isSafeFileKey(fileKey)) {
+      throw new Error('Invalid file key');
+    }
+    const num = Number(partNumber);
+    if (!Number.isInteger(num) || num < 1 || num > 10000) {
+      throw new Error('Invalid part number');
+    }
+
+    const nativeR2 = this.getNativeR2();
+    if (nativeR2 && typeof nativeR2.resumeMultipartUpload === 'function') {
+      const upload = nativeR2.resumeMultipartUpload(fileKey, uploadId);
+      const uploadedPart = await upload.uploadPart(num, buffer);
+      return { partNumber: uploadedPart.partNumber, etag: uploadedPart.etag };
+    }
+
+    if (this.isR2Configured && this.s3Client) {
+      const command = new UploadPartCommand({
+        Bucket: config.cloudflare.r2.bucketName,
+        Key: fileKey,
+        UploadId: uploadId,
+        PartNumber: num,
+        Body: buffer
+      });
+      const response = await this.s3Client.send(command);
+      return { partNumber: num, etag: response.ETag };
+    }
+
+    const chunkDir = this.getLocalChunkDir(uploadId);
+    if (!fs.existsSync(chunkDir)) {
+      throw new Error('Upload session expired or missing');
+    }
+    const partPath = path.join(chunkDir, `part-${String(num).padStart(5, '0')}`);
+    fs.writeFileSync(partPath, buffer);
+    return { partNumber: num, etag: `local-${num}` };
+  }
+
+  // Merge/complete all uploaded parts into a single stored object
+  async completeMultipartUpload(fileKey, uploadId, parts, originalName, mimeType, totalSize = 0) {
+    if (!this.isSafeFileKey(fileKey)) {
+      throw new Error('Invalid file key');
+    }
+    if (!Array.isArray(parts) || parts.length === 0) {
+      throw new Error('No uploaded parts supplied');
+    }
+
+    const sortedParts = [...parts]
+      .map(p => ({ partNumber: Number(p.partNumber), etag: String(p.etag || '') }))
+      .filter(p => Number.isInteger(p.partNumber) && p.partNumber >= 1 && p.etag)
+      .sort((a, b) => a.partNumber - b.partNumber);
+
+    if (sortedParts.length === 0) {
+      throw new Error('Valid uploaded parts are required');
+    }
+
+    const resolvedMime = mimeType || 'application/octet-stream';
+    const numericSize = Number(totalSize) || 0;
+
+    const nativeR2 = this.getNativeR2();
+    if (nativeR2 && typeof nativeR2.resumeMultipartUpload === 'function') {
+      const upload = nativeR2.resumeMultipartUpload(fileKey, uploadId);
+      const obj = await upload.complete(sortedParts);
+      return {
+        fileKey,
+        fileUrl: this.resolveFileUrl(fileKey, false),
+        originalName: originalName || fileKey,
+        mimeType: resolvedMime,
+        size: (obj && typeof obj.size === 'number') ? obj.size : numericSize,
+        storageType: 'r2'
+      };
+    }
+
+    if (this.isR2Configured && this.s3Client) {
+      const command = new CompleteMultipartUploadCommand({
+        Bucket: config.cloudflare.r2.bucketName,
+        Key: fileKey,
+        UploadId: uploadId,
+        MultipartUpload: {
+          Parts: sortedParts.map(p => ({ PartNumber: p.partNumber, ETag: p.etag }))
+        }
+      });
+      await this.s3Client.send(command);
+      return {
+        fileKey,
+        fileUrl: this.resolveFileUrl(fileKey, false),
+        originalName: originalName || fileKey,
+        mimeType: resolvedMime,
+        size: numericSize,
+        storageType: 'r2'
+      };
+    }
+
+    // Local disk fallback: sequentially append chunks without holding the full file in RAM
+    const chunkDir = this.getLocalChunkDir(uploadId);
+    fs.mkdirSync(LOCAL_UPLOADS_DIR, { recursive: true });
+    const targetPath = path.join(LOCAL_UPLOADS_DIR, fileKey);
+    const fd = fs.openSync(targetPath, 'w');
+    let mergedSize = 0;
+    try {
+      for (const p of sortedParts) {
+        const partPath = path.join(chunkDir, `part-${String(p.partNumber).padStart(5, '0')}`);
+        if (!fs.existsSync(partPath)) {
+          throw new Error(`Missing chunk part ${p.partNumber}`);
+        }
+        const chunkBuf = fs.readFileSync(partPath);
+        fs.writeSync(fd, chunkBuf, 0, chunkBuf.length);
+        mergedSize += chunkBuf.length;
+      }
+    } finally {
+      fs.closeSync(fd);
+      try {
+        fs.rmSync(chunkDir, { recursive: true, force: true });
+      } catch (e) {}
+    }
+
+    return {
+      fileKey,
+      fileUrl: this.resolveFileUrl(fileKey, true),
+      originalName: originalName || fileKey,
+      mimeType: resolvedMime,
+      size: mergedSize || numericSize,
+      storageType: 'local'
+    };
+  }
+
+  // Abort/cleanup an incomplete multipart upload
+  async abortMultipartUpload(fileKey, uploadId) {
+    if (!uploadId) return false;
+    try {
+      const nativeR2 = this.getNativeR2();
+      if (nativeR2 && typeof nativeR2.resumeMultipartUpload === 'function' && this.isSafeFileKey(fileKey)) {
+        const upload = nativeR2.resumeMultipartUpload(fileKey, uploadId);
+        await upload.abort();
+        return true;
+      }
+
+      if (this.isR2Configured && this.s3Client && this.isSafeFileKey(fileKey)) {
+        const command = new AbortMultipartUploadCommand({
+          Bucket: config.cloudflare.r2.bucketName,
+          Key: fileKey,
+          UploadId: uploadId
+        });
+        await this.s3Client.send(command);
+        return true;
+      }
+
+      if (/^local-[a-f0-9]{24}$/.test(String(uploadId))) {
+        const chunkDir = this.getLocalChunkDir(uploadId);
+        fs.rmSync(chunkDir, { recursive: true, force: true });
+        return true;
+      }
+    } catch (err) {
+      console.warn('Multipart abort warning:', err.message);
+    }
+    return false;
   }
 
   // Upload file buffer
@@ -236,16 +461,19 @@ class R2Client {
     try {
       if (typeof fs.existsSync === 'function' && !fs.existsSync(LOCAL_UPLOADS_DIR)) return [];
       const files = fs.readdirSync(LOCAL_UPLOADS_DIR);
-      return files.map(file => {
+      return files.filter(file => !file.startsWith('.')).reduce((acc, file) => {
         const stats = fs.statSync(path.join(LOCAL_UPLOADS_DIR, file));
-        return {
-          fileKey: file,
-          fileUrl: `/uploads/${file}`,
-          size: stats.size,
-          lastModified: stats.mtime,
-          storageType: 'local'
-        };
-      });
+        if (stats.isFile()) {
+          acc.push({
+            fileKey: file,
+            fileUrl: `/uploads/${file}`,
+            size: stats.size,
+            lastModified: stats.mtime,
+            storageType: 'local'
+          });
+        }
+        return acc;
+      }, []);
     } catch (err) {
       return [];
     }

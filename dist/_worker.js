@@ -75411,7 +75411,17 @@ var require_r2Client = __commonJS({
   "src/storage/r2Client.js"(exports, module) {
     var fs = __require("node:fs");
     var path = __require("node:path");
-    var { S3Client, PutObjectCommand, DeleteObjectCommand, ListObjectsV2Command } = require_dist_cjs71();
+    var crypto6 = __require("node:crypto");
+    var {
+      S3Client,
+      PutObjectCommand,
+      DeleteObjectCommand,
+      ListObjectsV2Command,
+      CreateMultipartUploadCommand,
+      UploadPartCommand,
+      CompleteMultipartUploadCommand,
+      AbortMultipartUploadCommand
+    } = require_dist_cjs71();
     var config = require_env();
     var LOCAL_UPLOADS_DIR = path.resolve("uploads");
     var R2Client = class {
@@ -75463,6 +75473,195 @@ var require_r2Client = __commonJS({
         const timestamp = Date.now();
         const cleanName = (originalName || "file").toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/-+/g, "-");
         return `${timestamp}-${cleanName}`;
+      }
+      // Validate safe flat object key (no path traversal)
+      isSafeFileKey(fileKey) {
+        return typeof fileKey === "string" && /^[a-zA-Z0-9._-]+$/.test(fileKey) && !fileKey.includes("..");
+      }
+      // Resolve public file URL for a stored key
+      resolveFileUrl(fileKey, isLocal = false) {
+        if (isLocal) {
+          return `/uploads/${fileKey}`;
+        }
+        const nativeR2 = this.getNativeR2();
+        if (nativeR2) {
+          const publicBase2 = config.cloudflare.r2.publicUrl || "/uploads";
+          return `${publicBase2}/${fileKey}`;
+        }
+        const publicBase = config.cloudflare.r2.publicUrl || `https://${config.cloudflare.r2.bucketName}.${config.cloudflare.r2.accountId}.r2.cloudflarestorage.com`;
+        return `${publicBase}/${fileKey}`;
+      }
+      // Resolve safe local chunk staging directory
+      getLocalChunkDir(uploadId) {
+        if (typeof uploadId !== "string" || !/^local-[a-f0-9]{24}$/.test(uploadId)) {
+          throw new Error("Invalid local upload session ID");
+        }
+        return path.join(LOCAL_UPLOADS_DIR, ".chunks", uploadId);
+      }
+      // Start a multipart upload (R2 Native -> R2 S3 -> Local disk staging)
+      async createMultipartUpload(originalName, mimeType) {
+        const fileKey = this.generateFileKey(originalName);
+        const resolvedMime = mimeType || "application/octet-stream";
+        const nativeR2 = this.getNativeR2();
+        if (nativeR2 && typeof nativeR2.createMultipartUpload === "function") {
+          const upload = await nativeR2.createMultipartUpload(fileKey, {
+            httpMetadata: { contentType: resolvedMime }
+          });
+          return { uploadId: upload.uploadId, fileKey, storageType: "r2" };
+        }
+        if (this.isR2Configured && this.s3Client) {
+          const command = new CreateMultipartUploadCommand({
+            Bucket: config.cloudflare.r2.bucketName,
+            Key: fileKey,
+            ContentType: resolvedMime
+          });
+          const response = await this.s3Client.send(command);
+          return { uploadId: response.UploadId, fileKey, storageType: "r2" };
+        }
+        const uploadId = `local-${crypto6.randomBytes(12).toString("hex")}`;
+        const chunkDir = this.getLocalChunkDir(uploadId);
+        fs.mkdirSync(chunkDir, { recursive: true });
+        return { uploadId, fileKey, storageType: "local" };
+      }
+      // Upload a single part/chunk into an active multipart upload
+      async uploadMultipartPart(fileKey, uploadId, partNumber, buffer) {
+        if (!this.isSafeFileKey(fileKey)) {
+          throw new Error("Invalid file key");
+        }
+        const num = Number(partNumber);
+        if (!Number.isInteger(num) || num < 1 || num > 1e4) {
+          throw new Error("Invalid part number");
+        }
+        const nativeR2 = this.getNativeR2();
+        if (nativeR2 && typeof nativeR2.resumeMultipartUpload === "function") {
+          const upload = nativeR2.resumeMultipartUpload(fileKey, uploadId);
+          const uploadedPart = await upload.uploadPart(num, buffer);
+          return { partNumber: uploadedPart.partNumber, etag: uploadedPart.etag };
+        }
+        if (this.isR2Configured && this.s3Client) {
+          const command = new UploadPartCommand({
+            Bucket: config.cloudflare.r2.bucketName,
+            Key: fileKey,
+            UploadId: uploadId,
+            PartNumber: num,
+            Body: buffer
+          });
+          const response = await this.s3Client.send(command);
+          return { partNumber: num, etag: response.ETag };
+        }
+        const chunkDir = this.getLocalChunkDir(uploadId);
+        if (!fs.existsSync(chunkDir)) {
+          throw new Error("Upload session expired or missing");
+        }
+        const partPath = path.join(chunkDir, `part-${String(num).padStart(5, "0")}`);
+        fs.writeFileSync(partPath, buffer);
+        return { partNumber: num, etag: `local-${num}` };
+      }
+      // Merge/complete all uploaded parts into a single stored object
+      async completeMultipartUpload(fileKey, uploadId, parts, originalName, mimeType, totalSize = 0) {
+        if (!this.isSafeFileKey(fileKey)) {
+          throw new Error("Invalid file key");
+        }
+        if (!Array.isArray(parts) || parts.length === 0) {
+          throw new Error("No uploaded parts supplied");
+        }
+        const sortedParts = [...parts].map((p) => ({ partNumber: Number(p.partNumber), etag: String(p.etag || "") })).filter((p) => Number.isInteger(p.partNumber) && p.partNumber >= 1 && p.etag).sort((a, b) => a.partNumber - b.partNumber);
+        if (sortedParts.length === 0) {
+          throw new Error("Valid uploaded parts are required");
+        }
+        const resolvedMime = mimeType || "application/octet-stream";
+        const numericSize = Number(totalSize) || 0;
+        const nativeR2 = this.getNativeR2();
+        if (nativeR2 && typeof nativeR2.resumeMultipartUpload === "function") {
+          const upload = nativeR2.resumeMultipartUpload(fileKey, uploadId);
+          const obj = await upload.complete(sortedParts);
+          return {
+            fileKey,
+            fileUrl: this.resolveFileUrl(fileKey, false),
+            originalName: originalName || fileKey,
+            mimeType: resolvedMime,
+            size: obj && typeof obj.size === "number" ? obj.size : numericSize,
+            storageType: "r2"
+          };
+        }
+        if (this.isR2Configured && this.s3Client) {
+          const command = new CompleteMultipartUploadCommand({
+            Bucket: config.cloudflare.r2.bucketName,
+            Key: fileKey,
+            UploadId: uploadId,
+            MultipartUpload: {
+              Parts: sortedParts.map((p) => ({ PartNumber: p.partNumber, ETag: p.etag }))
+            }
+          });
+          await this.s3Client.send(command);
+          return {
+            fileKey,
+            fileUrl: this.resolveFileUrl(fileKey, false),
+            originalName: originalName || fileKey,
+            mimeType: resolvedMime,
+            size: numericSize,
+            storageType: "r2"
+          };
+        }
+        const chunkDir = this.getLocalChunkDir(uploadId);
+        fs.mkdirSync(LOCAL_UPLOADS_DIR, { recursive: true });
+        const targetPath = path.join(LOCAL_UPLOADS_DIR, fileKey);
+        const fd = fs.openSync(targetPath, "w");
+        let mergedSize = 0;
+        try {
+          for (const p of sortedParts) {
+            const partPath = path.join(chunkDir, `part-${String(p.partNumber).padStart(5, "0")}`);
+            if (!fs.existsSync(partPath)) {
+              throw new Error(`Missing chunk part ${p.partNumber}`);
+            }
+            const chunkBuf = fs.readFileSync(partPath);
+            fs.writeSync(fd, chunkBuf, 0, chunkBuf.length);
+            mergedSize += chunkBuf.length;
+          }
+        } finally {
+          fs.closeSync(fd);
+          try {
+            fs.rmSync(chunkDir, { recursive: true, force: true });
+          } catch (e) {
+          }
+        }
+        return {
+          fileKey,
+          fileUrl: this.resolveFileUrl(fileKey, true),
+          originalName: originalName || fileKey,
+          mimeType: resolvedMime,
+          size: mergedSize || numericSize,
+          storageType: "local"
+        };
+      }
+      // Abort/cleanup an incomplete multipart upload
+      async abortMultipartUpload(fileKey, uploadId) {
+        if (!uploadId) return false;
+        try {
+          const nativeR2 = this.getNativeR2();
+          if (nativeR2 && typeof nativeR2.resumeMultipartUpload === "function" && this.isSafeFileKey(fileKey)) {
+            const upload = nativeR2.resumeMultipartUpload(fileKey, uploadId);
+            await upload.abort();
+            return true;
+          }
+          if (this.isR2Configured && this.s3Client && this.isSafeFileKey(fileKey)) {
+            const command = new AbortMultipartUploadCommand({
+              Bucket: config.cloudflare.r2.bucketName,
+              Key: fileKey,
+              UploadId: uploadId
+            });
+            await this.s3Client.send(command);
+            return true;
+          }
+          if (/^local-[a-f0-9]{24}$/.test(String(uploadId))) {
+            const chunkDir = this.getLocalChunkDir(uploadId);
+            fs.rmSync(chunkDir, { recursive: true, force: true });
+            return true;
+          }
+        } catch (err) {
+          console.warn("Multipart abort warning:", err.message);
+        }
+        return false;
       }
       // Upload file buffer
       async uploadFile(buffer, originalName, mimeType) {
@@ -75615,16 +75814,19 @@ var require_r2Client = __commonJS({
         try {
           if (typeof fs.existsSync === "function" && !fs.existsSync(LOCAL_UPLOADS_DIR)) return [];
           const files = fs.readdirSync(LOCAL_UPLOADS_DIR);
-          return files.map((file) => {
+          return files.filter((file) => !file.startsWith(".")).reduce((acc, file) => {
             const stats = fs.statSync(path.join(LOCAL_UPLOADS_DIR, file));
-            return {
-              fileKey: file,
-              fileUrl: `/uploads/${file}`,
-              size: stats.size,
-              lastModified: stats.mtime,
-              storageType: "local"
-            };
-          });
+            if (stats.isFile()) {
+              acc.push({
+                fileKey: file,
+                fileUrl: `/uploads/${file}`,
+                size: stats.size,
+                lastModified: stats.mtime,
+                storageType: "local"
+              });
+            }
+            return acc;
+          }, []);
         } catch (err) {
           return [];
         }
@@ -75641,8 +75843,8 @@ var require_uploadHelper = __commonJS({
     var d1 = require_d1Client();
     var r2 = require_r2Client();
     var { toAbsoluteAssetUrl } = require_adminHost();
-    async function saveUploadedAsset(file, req = null, siteSettings = null) {
-      const uploadRes = await r2.uploadFile(file.buffer, file.originalname, file.mimetype);
+    var MULTIPART_CHUNK_SIZE = 6 * 1024 * 1024;
+    async function recordUploadedAsset(uploadRes, req = null, siteSettings = null) {
       uploadRes.fileUrl = toAbsoluteAssetUrl(uploadRes.fileUrl, req, siteSettings);
       await d1.prepare(`
     INSERT INTO uploads (original_name, file_key, file_url, storage_type, mime_type, file_size)
@@ -75657,8 +75859,105 @@ var require_uploadHelper = __commonJS({
       ).run();
       return uploadRes;
     }
+    async function saveUploadedAsset(file, req = null, siteSettings = null) {
+      const uploadRes = await r2.uploadFile(file.buffer, file.originalname, file.mimetype);
+      return recordUploadedAsset(uploadRes, req, siteSettings);
+    }
+    function mountMultipartUploadRoutes(router, express) {
+      const rawPartMiddleware = express.raw({
+        type: "application/octet-stream",
+        limit: "20mb"
+      });
+      router.post("/r2/multipart/init", async (req, res) => {
+        try {
+          const filename = String(req.body?.filename || "").trim();
+          const mimeType = String(req.body?.mimeType || "application/octet-stream").trim();
+          const fileSize = Number(req.body?.fileSize || 0);
+          if (!filename || !Number.isFinite(fileSize) || fileSize <= 0) {
+            return res.status(400).json({ error: "Valid filename and fileSize are required." });
+          }
+          const session = await r2.createMultipartUpload(filename, mimeType);
+          res.json({
+            success: true,
+            uploadId: session.uploadId,
+            fileKey: session.fileKey,
+            storageType: session.storageType,
+            chunkSize: MULTIPART_CHUNK_SIZE
+          });
+        } catch (err) {
+          console.error("Multipart init error:", err);
+          res.status(500).json({ error: err.message || "Failed to initialize multipart upload" });
+        }
+      });
+      router.post("/r2/multipart/part", (req, res, next) => {
+        rawPartMiddleware(req, res, (err) => {
+          if (err) {
+            return res.status(err.status || 413).json({ error: err.message || "Chunk upload failed" });
+          }
+          next();
+        });
+      }, async (req, res) => {
+        try {
+          const uploadId = String(req.query.uploadId || "").trim();
+          const fileKey = String(req.query.fileKey || "").trim();
+          const partNumber = Number(req.query.partNumber);
+          if (!uploadId || !fileKey || !Number.isInteger(partNumber) || partNumber < 1) {
+            return res.status(400).json({ error: "uploadId, fileKey, and partNumber are required." });
+          }
+          if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+            return res.status(400).json({ error: "Empty chunk payload." });
+          }
+          const part = await r2.uploadMultipartPart(fileKey, uploadId, partNumber, req.body);
+          res.json({ success: true, partNumber: part.partNumber, etag: part.etag });
+        } catch (err) {
+          console.error("Multipart part error:", err);
+          res.status(500).json({ error: err.message || "Failed to upload chunk part" });
+        }
+      });
+      router.post("/r2/multipart/complete", async (req, res) => {
+        try {
+          const { uploadId, fileKey, parts, filename, mimeType, fileSize } = req.body || {};
+          if (!uploadId || !fileKey || !Array.isArray(parts) || parts.length === 0) {
+            return res.status(400).json({ error: "uploadId, fileKey, and parts are required." });
+          }
+          const uploadRes = await r2.completeMultipartUpload(
+            String(fileKey),
+            String(uploadId),
+            parts,
+            String(filename || fileKey),
+            String(mimeType || "application/octet-stream"),
+            Number(fileSize || 0)
+          );
+          await recordUploadedAsset(uploadRes, req, res.locals.settings);
+          res.json({
+            success: true,
+            location: uploadRes.fileUrl,
+            url: uploadRes.fileUrl,
+            fileKey: uploadRes.fileKey,
+            fileSize: uploadRes.size,
+            originalName: uploadRes.originalName,
+            storageType: uploadRes.storageType
+          });
+        } catch (err) {
+          console.error("Multipart complete error:", err);
+          res.status(500).json({ error: err.message || "Failed to merge uploaded chunks" });
+        }
+      });
+      router.post("/r2/multipart/abort", async (req, res) => {
+        try {
+          const { uploadId, fileKey } = req.body || {};
+          await r2.abortMultipartUpload(fileKey ? String(fileKey) : "", uploadId ? String(uploadId) : "");
+          res.json({ success: true });
+        } catch (err) {
+          res.status(500).json({ error: err.message || "Failed to abort multipart upload" });
+        }
+      });
+    }
     module.exports = {
-      saveUploadedAsset
+      MULTIPART_CHUNK_SIZE,
+      recordUploadedAsset,
+      saveUploadedAsset,
+      mountMultipartUploadRoutes
     };
   }
 });
@@ -75676,7 +75975,7 @@ var require_adminRoutes = __commonJS({
     var { requireAuth, setAuthCookie, clearAuthCookie } = require_auth();
     var { hashPassword } = require_authorAuth();
     var { getAdminBase, getPublicBase, getAdminUrl, isAdminSubdomainRequest, getPublicOrigin, toAbsoluteAssetUrl } = require_adminHost();
-    var { saveUploadedAsset } = require_uploadHelper();
+    var { saveUploadedAsset, mountMultipartUploadRoutes } = require_uploadHelper();
     var { getIstDateString } = require_viewTracker();
     var {
       getPostCategoryMap,
@@ -76508,6 +76807,7 @@ var require_adminRoutes = __commonJS({
         res.status(500).json({ error: err.message || "Image upload failed" });
       }
     });
+    mountMultipartUploadRoutes(router, express);
     router.post("/r2/delete", async (req, res, next) => {
       try {
         const { file_key, id } = req.body;
@@ -76743,7 +77043,7 @@ var require_authorRoutes = __commonJS({
       getAuthorFromToken
     } = require_authorAuth();
     var { slugify, CATEGORIES, safeJsonParse, formatDate } = require_helpers();
-    var { saveUploadedAsset } = require_uploadHelper();
+    var { saveUploadedAsset, mountMultipartUploadRoutes } = require_uploadHelper();
     var { getPostCategoryMap, syncPostCategoriesOnSave } = require_postCategoryManager();
     var {
       buildDraftPreviewUrl,
@@ -77400,6 +77700,7 @@ var require_authorRoutes = __commonJS({
         res.status(500).json({ error: err.message || "Image upload failed" });
       }
     });
+    mountMultipartUploadRoutes(router, express);
     module.exports = router;
   }
 });
@@ -79332,9 +79633,11 @@ var require_templateEngine = __commonJS({
     ;  if (!isR2Configured) { 
     ; __append("\\n      <div style=\\"font-size: 12px; color: #64748b; margin-top: 8px;\\">\\n        To connect your live Cloudflare R2 bucket, provide <code>R2_ACCOUNT_ID</code>, <code>R2_ACCESS_KEY_ID</code>, <code>R2_SECRET_ACCESS_KEY</code>, and <code>R2_BUCKET_NAME</code> in your <code>.env</code> file.\\n      </div>\\n    ")
     ;  } 
-    ; __append("\\n  </div>\\n\\n  <!-- Direct File Upload Form -->\\n  <div style=\\"background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 18px; margin-bottom: 25px;\\">\\n    <h3 style=\\"margin-top: 0; font-size: 15px;\\">Upload Document / PDF to Storage</h3>\\n    <form action=\\"")
+    ; __append("\\n  </div>\\n\\n  <!-- Direct File Upload Form -->\\n  <div style=\\"background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 18px; margin-bottom: 25px;\\">\\n    <h3 style=\\"margin-top: 0; font-size: 15px;\\">Upload Document / PDF to Storage</h3>\\n    <p style=\\"font-size: 12px; color: #475569; margin: 0 0 12px 0;\\">\\n      Large PDF / Document supported: files &gt; 10 MB automatically upload in 6 MB chunks and merge in storage with live % progress.\\n    </p>\\n    <form id=\\"r2UploadForm\\" data-admin-base=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
-    ; __append("/r2/upload\\" method=\\"POST\\" enctype=\\"multipart/form-data\\" style=\\"display: flex; gap: 10px; align-items: center; flex-wrap: wrap;\\">\\n      <input type=\\"file\\" name=\\"file\\" class=\\"form-control\\" style=\\"max-width: 380px;\\" required accept=\\".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp\\">\\n      <button type=\\"submit\\" class=\\"btn btn-primary\\">Upload to Storage</button>\\n    </form>\\n  </div>\\n\\n  <!-- Uploaded Files List -->\\n  <h3 style=\\"font-size: 16px; margin-bottom: 12px;\\">Stored Files (")
+    ; __append("\\" action=\\"")
+    ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
+    ; __append("/r2/upload\\" method=\\"POST\\" enctype=\\"multipart/form-data\\" style=\\"display: flex; gap: 10px; align-items: center; flex-wrap: wrap;\\">\\n      <input type=\\"file\\" id=\\"r2FileInput\\" name=\\"file\\" class=\\"form-control\\" style=\\"max-width: 380px;\\" required accept=\\".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp\\">\\n      <button type=\\"submit\\" id=\\"r2UploadSubmitBtn\\" class=\\"btn btn-primary\\">Upload to Storage</button>\\n    </form>\\n\\n    <!-- Live Upload Progress Box -->\\n    <div id=\\"r2ProgressWrap\\" style=\\"display: none; margin-top: 14px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px;\\">\\n      <div style=\\"display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;\\">\\n        <span id=\\"r2ProgressFileName\\" style=\\"font-size: 13px; font-weight: 700; color: #0f172a; word-break: break-word;\\"></span>\\n        <span id=\\"r2ProgressPercent\\" style=\\"font-size: 16px; font-weight: 800; color: #ab183d;\\">0%</span>\\n      </div>\\n      <div style=\\"width: 100%; height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-bottom: 8px;\\">\\n        <div id=\\"r2ProgressBar\\" style=\\"width: 0%; height: 100%; background: linear-gradient(90deg, #ab183d, #e11d48); transition: width 0.2s ease;\\"></div>\\n      </div>\\n      <div style=\\"display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #475569;\\">\\n        <span id=\\"r2ProgressStatus\\">Starting upload...</span>\\n        <div style=\\"display: flex; align-items: center; gap: 10px;\\">\\n          <span id=\\"r2ProgressBytes\\">0.0 MB / 0.0 MB</span>\\n          <button type=\\"button\\" id=\\"r2CancelUploadBtn\\" class=\\"btn btn-danger btn-sm\\" style=\\"padding: 3px 10px; font-size: 11.5px;\\">Cancel</button>\\n        </div>\\n      </div>\\n    </div>\\n    <div id=\\"r2UploadFeedback\\" style=\\"display: none; margin-top: 10px; padding: 10px 12px; border: 1px solid; border-radius: 6px; font-size: 13px; font-weight: 600;\\"></div>\\n  </div>\\n\\n  <!-- Uploaded Files List -->\\n  <h3 style=\\"font-size: 16px; margin-bottom: 12px;\\">Stored Files (")
     ; __append(escapeFn( uploads ? uploads.length : 0 ))
     ; __append(")</h3>\\n  <div class=\\"admin-table-responsive\\" style=\\"overflow-x: auto;\\">\\n  <table class=\\"admin-table\\">\\n    <thead>\\n      <tr>\\n        <th>ID</th>\\n        <th>File Name</th>\\n        <th>Storage Type</th>\\n        <th>Size</th>\\n        <th>Uploaded At</th>\\n        <th style=\\"text-align: right;\\">Action</th>\\n      </tr>\\n    </thead>\\n    <tbody>\\n      ")
     ;  if (uploads && uploads.length > 0) { 
@@ -79400,9 +79703,11 @@ var require_templateEngine = __commonJS({
     ;  if (!isR2Configured) { 
     ; __append("\\n      <div style=\\"font-size: 12px; color: #64748b; margin-top: 8px;\\">\\n        To connect your live Cloudflare R2 bucket, provide <code>R2_ACCOUNT_ID</code>, <code>R2_ACCESS_KEY_ID</code>, <code>R2_SECRET_ACCESS_KEY</code>, and <code>R2_BUCKET_NAME</code> in your <code>.env</code> file.\\n      </div>\\n    ")
     ;  } 
-    ; __append("\\n  </div>\\n\\n  <!-- Direct File Upload Form -->\\n  <div style=\\"background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 18px; margin-bottom: 25px;\\">\\n    <h3 style=\\"margin-top: 0; font-size: 15px;\\">Upload Document / PDF to Storage</h3>\\n    <form action=\\"")
+    ; __append("\\n  </div>\\n\\n  <!-- Direct File Upload Form -->\\n  <div style=\\"background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 18px; margin-bottom: 25px;\\">\\n    <h3 style=\\"margin-top: 0; font-size: 15px;\\">Upload Document / PDF to Storage</h3>\\n    <p style=\\"font-size: 12px; color: #475569; margin: 0 0 12px 0;\\">\\n      Large PDF / Document supported: files &gt; 10 MB automatically upload in 6 MB chunks and merge in storage with live % progress.\\n    </p>\\n    <form id=\\"r2UploadForm\\" data-admin-base=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
-    ; __append("/r2/upload\\" method=\\"POST\\" enctype=\\"multipart/form-data\\" style=\\"display: flex; gap: 10px; align-items: center; flex-wrap: wrap;\\">\\n      <input type=\\"file\\" name=\\"file\\" class=\\"form-control\\" style=\\"max-width: 380px;\\" required accept=\\".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp\\">\\n      <button type=\\"submit\\" class=\\"btn btn-primary\\">Upload to Storage</button>\\n    </form>\\n  </div>\\n\\n  <!-- Uploaded Files List -->\\n  <h3 style=\\"font-size: 16px; margin-bottom: 12px;\\">Stored Files (")
+    ; __append("\\" action=\\"")
+    ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
+    ; __append("/r2/upload\\" method=\\"POST\\" enctype=\\"multipart/form-data\\" style=\\"display: flex; gap: 10px; align-items: center; flex-wrap: wrap;\\">\\n      <input type=\\"file\\" id=\\"r2FileInput\\" name=\\"file\\" class=\\"form-control\\" style=\\"max-width: 380px;\\" required accept=\\".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp\\">\\n      <button type=\\"submit\\" id=\\"r2UploadSubmitBtn\\" class=\\"btn btn-primary\\">Upload to Storage</button>\\n    </form>\\n\\n    <!-- Live Upload Progress Box -->\\n    <div id=\\"r2ProgressWrap\\" style=\\"display: none; margin-top: 14px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 14px;\\">\\n      <div style=\\"display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;\\">\\n        <span id=\\"r2ProgressFileName\\" style=\\"font-size: 13px; font-weight: 700; color: #0f172a; word-break: break-word;\\"></span>\\n        <span id=\\"r2ProgressPercent\\" style=\\"font-size: 16px; font-weight: 800; color: #ab183d;\\">0%</span>\\n      </div>\\n      <div style=\\"width: 100%; height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-bottom: 8px;\\">\\n        <div id=\\"r2ProgressBar\\" style=\\"width: 0%; height: 100%; background: linear-gradient(90deg, #ab183d, #e11d48); transition: width 0.2s ease;\\"></div>\\n      </div>\\n      <div style=\\"display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #475569;\\">\\n        <span id=\\"r2ProgressStatus\\">Starting upload...</span>\\n        <div style=\\"display: flex; align-items: center; gap: 10px;\\">\\n          <span id=\\"r2ProgressBytes\\">0.0 MB / 0.0 MB</span>\\n          <button type=\\"button\\" id=\\"r2CancelUploadBtn\\" class=\\"btn btn-danger btn-sm\\" style=\\"padding: 3px 10px; font-size: 11.5px;\\">Cancel</button>\\n        </div>\\n      </div>\\n    </div>\\n    <div id=\\"r2UploadFeedback\\" style=\\"display: none; margin-top: 10px; padding: 10px 12px; border: 1px solid; border-radius: 6px; font-size: 13px; font-weight: 600;\\"></div>\\n  </div>\\n\\n  <!-- Uploaded Files List -->\\n  <h3 style=\\"font-size: 16px; margin-bottom: 12px;\\">Stored Files (")
     ; __append(escapeFn( uploads ? uploads.length : 0 ))
     ; __append(")</h3>\\n  <div class=\\"admin-table-responsive\\" style=\\"overflow-x: auto;\\">\\n  <table class=\\"admin-table\\">\\n    <thead>\\n      <tr>\\n        <th>ID</th>\\n        <th>File Name</th>\\n        <th>Storage Type</th>\\n        <th>Size</th>\\n        <th>Uploaded At</th>\\n        <th style=\\"text-align: right;\\">Action</th>\\n      </tr>\\n    </thead>\\n    <tbody>\\n      ")
     ;  if (uploads && uploads.length > 0) { 
@@ -82654,7 +82959,7 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( baseAdmin ))
     ; __append("/settings\\" class=\\"bottom-nav-item ")
     ; __append(escapeFn( isSettingsActive ? 'active' : '' ))
-    ; __append("\\">\\n    <span class=\\"bottom-nav-icon\\">\u2699\uFE0F</span>\\n    <span class=\\"bottom-nav-label\\">Settings</span>\\n  </a>\\n\\n  <button type=\\"button\\" class=\\"bottom-nav-item bottom-nav-menu-btn\\" id=\\"bottomMenuTrigger\\" aria-label=\\"Open Full Menu\\">\\n    <span class=\\"bottom-nav-icon\\">\u2630</span>\\n    <span class=\\"bottom-nav-label\\">Menu</span>\\n  </button>\\n</nav>\\n\\n<script src=\\"/js/admin.js?v=20261125b\\"></script>\\n</body>\\n</html>\\n")
+    ; __append("\\">\\n    <span class=\\"bottom-nav-icon\\">\u2699\uFE0F</span>\\n    <span class=\\"bottom-nav-label\\">Settings</span>\\n  </a>\\n\\n  <button type=\\"button\\" class=\\"bottom-nav-item bottom-nav-menu-btn\\" id=\\"bottomMenuTrigger\\" aria-label=\\"Open Full Menu\\">\\n    <span class=\\"bottom-nav-icon\\">\u2630</span>\\n    <span class=\\"bottom-nav-label\\">Menu</span>\\n  </button>\\n</nav>\\n\\n<script src=\\"/js/admin.js?v=20261214a\\"></script>\\n</body>\\n</html>\\n")
   }
   return __output;
 `,
@@ -82686,7 +82991,7 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( baseAdmin ))
     ; __append("/settings\\" class=\\"bottom-nav-item ")
     ; __append(escapeFn( isSettingsActive ? 'active' : '' ))
-    ; __append("\\">\\n    <span class=\\"bottom-nav-icon\\">\u2699\uFE0F</span>\\n    <span class=\\"bottom-nav-label\\">Settings</span>\\n  </a>\\n\\n  <button type=\\"button\\" class=\\"bottom-nav-item bottom-nav-menu-btn\\" id=\\"bottomMenuTrigger\\" aria-label=\\"Open Full Menu\\">\\n    <span class=\\"bottom-nav-icon\\">\u2630</span>\\n    <span class=\\"bottom-nav-label\\">Menu</span>\\n  </button>\\n</nav>\\n\\n<script src=\\"/js/admin.js?v=20261125b\\"></script>\\n</body>\\n</html>\\n")
+    ; __append("\\">\\n    <span class=\\"bottom-nav-icon\\">\u2699\uFE0F</span>\\n    <span class=\\"bottom-nav-label\\">Settings</span>\\n  </a>\\n\\n  <button type=\\"button\\" class=\\"bottom-nav-item bottom-nav-menu-btn\\" id=\\"bottomMenuTrigger\\" aria-label=\\"Open Full Menu\\">\\n    <span class=\\"bottom-nav-icon\\">\u2630</span>\\n    <span class=\\"bottom-nav-label\\">Menu</span>\\n  </button>\\n</nav>\\n\\n<script src=\\"/js/admin.js?v=20261214a\\"></script>\\n</body>\\n</html>\\n")
   }
   return __output;
 `,
@@ -82895,7 +83200,7 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( isAuthNew ? 'active' : '' ))
     ; __append("\\">\\n    <span class=\\"bottom-nav-fab\\" style=\\"background: linear-gradient(135deg, #2563eb, #1d4ed8); box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);\\">\uFF0B</span>\\n    <span class=\\"bottom-nav-label\\">Write</span>\\n  </a>\\n\\n  <a href=\\"/author-portal/profile\\" class=\\"bottom-nav-item ")
     ; __append(escapeFn( isAuthProfile ? 'active' : '' ))
-    ; __append("\\">\\n    <span class=\\"bottom-nav-icon\\">\u{1F464}</span>\\n    <span class=\\"bottom-nav-label\\">Profile</span>\\n  </a>\\n\\n  <button type=\\"button\\" class=\\"bottom-nav-item bottom-nav-menu-btn\\" id=\\"bottomMenuTrigger\\" aria-label=\\"Open Full Menu\\">\\n    <span class=\\"bottom-nav-icon\\">\u2630</span>\\n    <span class=\\"bottom-nav-label\\">Menu</span>\\n  </button>\\n</nav>\\n\\n<script src=\\"/js/admin.js?v=20261125b\\"></script>\\n</body>\\n</html>\\n")
+    ; __append("\\">\\n    <span class=\\"bottom-nav-icon\\">\u{1F464}</span>\\n    <span class=\\"bottom-nav-label\\">Profile</span>\\n  </a>\\n\\n  <button type=\\"button\\" class=\\"bottom-nav-item bottom-nav-menu-btn\\" id=\\"bottomMenuTrigger\\" aria-label=\\"Open Full Menu\\">\\n    <span class=\\"bottom-nav-icon\\">\u2630</span>\\n    <span class=\\"bottom-nav-label\\">Menu</span>\\n  </button>\\n</nav>\\n\\n<script src=\\"/js/admin.js?v=20261214a\\"></script>\\n</body>\\n</html>\\n")
   }
   return __output;
 `,
@@ -82918,7 +83223,7 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( isAuthNew ? 'active' : '' ))
     ; __append("\\">\\n    <span class=\\"bottom-nav-fab\\" style=\\"background: linear-gradient(135deg, #2563eb, #1d4ed8); box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);\\">\uFF0B</span>\\n    <span class=\\"bottom-nav-label\\">Write</span>\\n  </a>\\n\\n  <a href=\\"/author-portal/profile\\" class=\\"bottom-nav-item ")
     ; __append(escapeFn( isAuthProfile ? 'active' : '' ))
-    ; __append("\\">\\n    <span class=\\"bottom-nav-icon\\">\u{1F464}</span>\\n    <span class=\\"bottom-nav-label\\">Profile</span>\\n  </a>\\n\\n  <button type=\\"button\\" class=\\"bottom-nav-item bottom-nav-menu-btn\\" id=\\"bottomMenuTrigger\\" aria-label=\\"Open Full Menu\\">\\n    <span class=\\"bottom-nav-icon\\">\u2630</span>\\n    <span class=\\"bottom-nav-label\\">Menu</span>\\n  </button>\\n</nav>\\n\\n<script src=\\"/js/admin.js?v=20261125b\\"></script>\\n</body>\\n</html>\\n")
+    ; __append("\\">\\n    <span class=\\"bottom-nav-icon\\">\u{1F464}</span>\\n    <span class=\\"bottom-nav-label\\">Profile</span>\\n  </a>\\n\\n  <button type=\\"button\\" class=\\"bottom-nav-item bottom-nav-menu-btn\\" id=\\"bottomMenuTrigger\\" aria-label=\\"Open Full Menu\\">\\n    <span class=\\"bottom-nav-icon\\">\u2630</span>\\n    <span class=\\"bottom-nav-label\\">Menu</span>\\n  </button>\\n</nav>\\n\\n<script src=\\"/js/admin.js?v=20261214a\\"></script>\\n</body>\\n</html>\\n")
   }
   return __output;
 `,

@@ -8,7 +8,7 @@ const config = require('../config/env');
 const { requireAuth, setAuthCookie, clearAuthCookie } = require('../middleware/auth');
 const { hashPassword } = require('../middleware/authorAuth');
 const { getAdminBase, getPublicBase, getAdminUrl, isAdminSubdomainRequest, getPublicOrigin, toAbsoluteAssetUrl } = require('../utils/adminHost');
-const { saveUploadedAsset } = require('../utils/uploadHelper');
+const { saveUploadedAsset, mountMultipartUploadRoutes } = require('../utils/uploadHelper');
 const { getIstDateString } = require('../utils/viewTracker');
 const {
   getPostCategoryMap,
@@ -882,6 +882,9 @@ router.post('/r2/upload-json', upload.single('file'), async (req, res) => {
     res.status(500).json({ error: err.message || 'Image upload failed' });
   }
 });
+
+// Chunked Multipart R2 Upload Routes (for large PDFs / documents with live progress)
+mountMultipartUploadRoutes(router, express);
 
 // Delete R2 File
 router.post('/r2/delete', async (req, res, next) => {
