@@ -20,4 +20,4 @@ database_id = "ce83a546-323f-467b-8748-4fe6be6a3e12"
 
 [[r2_buckets]]
 binding = "STORAGE_BUCKET"
-bucket_name = "govtexamzone-files"
+bucket_name = "odishaaspirants"

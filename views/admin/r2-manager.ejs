@@ -12,7 +12,7 @@
     <p style="font-size: 13.5px; margin: 6px 0; color: #334155;">
       <b>Bucket Name:</b> <%= bucketName %> | 
       <b>Public Domain:</b> <%= publicUrl || 'Default R2 /uploads' %> |
-      <b>Status:</b> <%= isR2Configured ? 'Connected to Cloudflare S3 Endpoint' : 'Files saved to /uploads directory' %>
+      <b>Status:</b> <%= isR2Configured ? 'Connected to Cloudflare R2 Storage' : 'Files saved to /uploads directory' %>
     </p>
     <% if (!isR2Configured) { %>
       <div style="font-size: 12px; color: #64748b; margin-top: 8px;">
@@ -70,7 +70,13 @@
       <% if (uploads && uploads.length > 0) { %>
         <% uploads.forEach(u => { %>
           <tr>
-            <td><%= u.id %></td>
+            <td>
+              <% if (u.id) { %>
+                <%= u.id %>
+              <% } else { %>
+                <span style="background: #e0f2fe; color: #0369a1; padding: 2px 6px; border-radius: 4px; font-weight: 600; font-size: 11px;">Shared</span>
+              <% } %>
+            </td>
             <td>
               <a href="<%= u.file_url %>" target="_blank" style="font-weight: 600; color: #0f172a;">
                 <%= u.original_name %>

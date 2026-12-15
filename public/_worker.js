@@ -25129,7 +25129,7 @@ var require_env = __commonJS({
             return getEnv("R2_SECRET_ACCESS_KEY", "");
           },
           get bucketName() {
-            return getEnv("R2_BUCKET_NAME", "govtexamzone-files");
+            return getEnv("R2_BUCKET_NAME", "odishaaspirants");
           },
           get publicUrl() {
             return getEnv("R2_PUBLIC_URL", "").replace(/\/+$/, "");
@@ -75484,6 +75484,7 @@ var require_r2Client = __commonJS({
         if (nativeR2 && typeof nativeR2.put === "function") {
           this.nativeR2 = nativeR2;
           this.isNativeR2 = true;
+          this.isR2Configured = true;
           console.log("\u2601\uFE0F Native Cloudflare R2 Object Storage binding connected");
           return;
         }
@@ -75518,6 +75519,7 @@ var require_r2Client = __commonJS({
         if (nativeR2 && typeof nativeR2.put === "function") {
           this.nativeR2 = nativeR2;
           this.isNativeR2 = true;
+          this.isR2Configured = true;
           return nativeR2;
         }
         return null;
@@ -75825,19 +75827,28 @@ var require_r2Client = __commonJS({
         }
         return false;
       }
-      // List recent uploaded files
+      // List recent uploaded files (newest first across shared bucket)
       async listFiles() {
+        const sortAndLimit = (items) => items.sort((a, b) => new Date(b.lastModified || 0).getTime() - new Date(a.lastModified || 0).getTime()).slice(0, 200);
         const nativeR2 = this.getNativeR2();
         if (nativeR2) {
           try {
-            const listed = await nativeR2.list({ limit: 100 });
-            return (listed.objects || []).map((item) => ({
-              fileKey: item.key,
-              fileUrl: `${config.cloudflare.r2.publicUrl || "/uploads"}/${item.key}`,
-              size: item.size,
-              lastModified: item.uploaded,
-              storageType: "r2"
-            }));
+            const allItems = [];
+            let cursor;
+            do {
+              const listed = await nativeR2.list({ limit: 500, ...cursor ? { cursor } : {} });
+              for (const item of listed.objects || []) {
+                allItems.push({
+                  fileKey: item.key,
+                  fileUrl: `${config.cloudflare.r2.publicUrl || "/uploads"}/${item.key}`,
+                  size: item.size,
+                  lastModified: item.uploaded,
+                  storageType: "r2"
+                });
+              }
+              cursor = listed.truncated ? listed.cursor : void 0;
+            } while (cursor && allItems.length < 1e3);
+            return sortAndLimit(allItems);
           } catch (err) {
             console.error("Native Cloudflare R2 list files error:", err);
             return [];
@@ -75845,21 +75856,28 @@ var require_r2Client = __commonJS({
         }
         if (this.isR2Configured && this.s3Client) {
           try {
-            const command = new ListObjectsV2Command({
-              Bucket: config.cloudflare.r2.bucketName,
-              MaxKeys: 100
-            });
-            const response = await this.s3Client.send(command);
-            return (response.Contents || []).map((item) => {
-              const publicBase = config.cloudflare.r2.publicUrl || `https://${config.cloudflare.r2.bucketName}.${config.cloudflare.r2.accountId}.r2.cloudflarestorage.com`;
-              return {
-                fileKey: item.Key,
-                fileUrl: `${publicBase}/${item.Key}`,
-                size: item.Size,
-                lastModified: item.LastModified,
-                storageType: "r2"
-              };
-            });
+            const publicBase = config.cloudflare.r2.publicUrl || `https://${config.cloudflare.r2.bucketName}.${config.cloudflare.r2.accountId}.r2.cloudflarestorage.com`;
+            const allItems = [];
+            let continuationToken;
+            do {
+              const command = new ListObjectsV2Command({
+                Bucket: config.cloudflare.r2.bucketName,
+                MaxKeys: 500,
+                ...continuationToken ? { ContinuationToken: continuationToken } : {}
+              });
+              const response = await this.s3Client.send(command);
+              for (const item of response.Contents || []) {
+                allItems.push({
+                  fileKey: item.Key,
+                  fileUrl: `${publicBase}/${item.Key}`,
+                  size: item.Size,
+                  lastModified: item.LastModified,
+                  storageType: "r2"
+                });
+              }
+              continuationToken = response.IsTruncated ? response.NextContinuationToken : void 0;
+            } while (continuationToken && allItems.length < 1e3);
+            return sortAndLimit(allItems);
           } catch (err) {
             console.error("Cloudflare R2 list files error:", err);
             return [];
@@ -76007,11 +76025,62 @@ var require_uploadHelper = __commonJS({
         }
       });
     }
+    function deriveOriginalNameFromKey(fileKey) {
+      const key = String(fileKey || "");
+      return key.replace(/^\d{10,}-/, "") || key;
+    }
+    function resolveSiteAssetUrl(fileKey, fallbackUrl, req = null, siteSettings = null, r2PublicUrl = "") {
+      const configuredPublicBase = String(r2PublicUrl || "").trim().replace(/\/+$/, "");
+      if (configuredPublicBase && fileKey) {
+        return `${configuredPublicBase}/${fileKey}`;
+      }
+      if (fileKey) {
+        return toAbsoluteAssetUrl(`/uploads/${fileKey}`, req, siteSettings);
+      }
+      return toAbsoluteAssetUrl(fallbackUrl, req, siteSettings);
+    }
+    function mergeSharedR2Files(rawUploads = [], rawR2Files = [], req = null, siteSettings = null, r2PublicUrl = "") {
+      const localByKey = /* @__PURE__ */ new Map();
+      for (const row of rawUploads || []) {
+        if (row && row.file_key && !localByKey.has(row.file_key)) {
+          localByKey.set(row.file_key, row);
+        }
+      }
+      const seenKeys = /* @__PURE__ */ new Set();
+      const merged = [];
+      for (const r2Obj of rawR2Files || []) {
+        if (!r2Obj || !r2Obj.fileKey) continue;
+        seenKeys.add(r2Obj.fileKey);
+        const local = localByKey.get(r2Obj.fileKey);
+        const formattedR2Date = r2Obj.lastModified ? new Date(r2Obj.lastModified).toISOString().replace("T", " ").slice(0, 19) : "";
+        merged.push({
+          id: local?.id || "",
+          original_name: local?.original_name || deriveOriginalNameFromKey(r2Obj.fileKey),
+          file_key: r2Obj.fileKey,
+          file_url: resolveSiteAssetUrl(r2Obj.fileKey, r2Obj.fileUrl, req, siteSettings, r2PublicUrl),
+          storage_type: r2Obj.storageType || local?.storage_type || "r2",
+          mime_type: local?.mime_type || "",
+          file_size: r2Obj.size ?? local?.file_size ?? 0,
+          created_at: local?.created_at || formattedR2Date,
+          is_shared: !local
+        });
+      }
+      for (const row of rawUploads || []) {
+        if (!row || row.file_key && seenKeys.has(row.file_key)) continue;
+        merged.push({
+          ...row,
+          file_url: resolveSiteAssetUrl(row.file_key, row.file_url, req, siteSettings, row.storage_type === "r2" ? r2PublicUrl : ""),
+          is_shared: false
+        });
+      }
+      return merged;
+    }
     module.exports = {
       MULTIPART_CHUNK_SIZE,
       recordUploadedAsset,
       saveUploadedAsset,
-      mountMultipartUploadRoutes
+      mountMultipartUploadRoutes,
+      mergeSharedR2Files
     };
   }
 });
@@ -76029,7 +76098,7 @@ var require_adminRoutes = __commonJS({
     var { requireAuth, setAuthCookie, clearAuthCookie } = require_auth();
     var { hashPassword } = require_authorAuth();
     var { getAdminBase, getPublicBase, getAdminUrl, isAdminSubdomainRequest, getPublicOrigin, toAbsoluteAssetUrl } = require_adminHost();
-    var { saveUploadedAsset, mountMultipartUploadRoutes } = require_uploadHelper();
+    var { saveUploadedAsset, mountMultipartUploadRoutes, mergeSharedR2Files } = require_uploadHelper();
     var { getIstDateString } = require_viewTracker();
     var {
       getPostCategoryMap,
@@ -76825,22 +76894,23 @@ var require_adminRoutes = __commonJS({
     });
     router.get("/r2", async (req, res, next) => {
       try {
-        const rawUploads = await d1.prepare("SELECT * FROM uploads ORDER BY id DESC LIMIT 50").all();
+        const rawUploads = await d1.prepare("SELECT * FROM uploads ORDER BY id DESC LIMIT 200").all();
         const rawR2Files = await r2.listFiles();
-        const uploads = (rawUploads || []).map((u) => ({
-          ...u,
-          file_url: toAbsoluteAssetUrl(u.file_url, req, res.locals.settings)
-        }));
-        const r2Files = (rawR2Files || []).map((f) => ({
-          ...f,
-          fileUrl: toAbsoluteAssetUrl(f.fileUrl, req, res.locals.settings)
-        }));
+        const uploads = mergeSharedR2Files(
+          rawUploads,
+          rawR2Files,
+          req,
+          res.locals.settings,
+          config.cloudflare.r2.publicUrl
+        );
+        const r2Files = uploads.filter((item) => item.storage_type === "r2");
         const resolvedOrigin = getPublicOrigin(req, res.locals.settings);
+        const isR2Active = Boolean(r2.getNativeR2() || r2.isR2Configured);
         res.render("admin/r2-manager", {
           title: "Cloudflare R2 Object Storage Manager",
           uploads,
           r2Files,
-          isR2Configured: r2.isR2Configured,
+          isR2Configured: isR2Active,
           bucketName: config.cloudflare.r2.bucketName,
           publicUrl: config.cloudflare.r2.publicUrl || (resolvedOrigin ? `${resolvedOrigin}/uploads` : "")
         });
@@ -76879,6 +76949,9 @@ var require_adminRoutes = __commonJS({
         }
         if (id) {
           await d1.prepare("DELETE FROM uploads WHERE id = ?").bind(id).run();
+        }
+        if (file_key) {
+          await d1.prepare("DELETE FROM uploads WHERE file_key = ?").bind(file_key).run();
         }
         res.redirect(getAdminUrl(req, "/r2"));
       } catch (err) {
@@ -79749,7 +79822,7 @@ var require_templateEngine = __commonJS({
     ; __append(" | \\n      <b>Public Domain:</b> ")
     ; __append(escapeFn( publicUrl || 'Default R2 /uploads' ))
     ; __append(" |\\n      <b>Status:</b> ")
-    ; __append(escapeFn( isR2Configured ? 'Connected to Cloudflare S3 Endpoint' : 'Files saved to /uploads directory' ))
+    ; __append(escapeFn( isR2Configured ? 'Connected to Cloudflare R2 Storage' : 'Files saved to /uploads directory' ))
     ; __append("\\n    </p>\\n    ")
     ;  if (!isR2Configured) { 
     ; __append("\\n      <div style=\\"font-size: 12px; color: #64748b; margin-top: 8px;\\">\\n        To connect your live Cloudflare R2 bucket, provide <code>R2_ACCOUNT_ID</code>, <code>R2_ACCESS_KEY_ID</code>, <code>R2_SECRET_ACCESS_KEY</code>, and <code>R2_BUCKET_NAME</code> in your <code>.env</code> file.\\n      </div>\\n    ")
@@ -79764,9 +79837,15 @@ var require_templateEngine = __commonJS({
     ;  if (uploads && uploads.length > 0) { 
     ; __append("\\n        ")
     ;  uploads.forEach(u => { 
-    ; __append("\\n          <tr>\\n            <td>")
+    ; __append("\\n          <tr>\\n            <td>\\n              ")
+    ;  if (u.id) { 
+    ; __append("\\n                ")
     ; __append(escapeFn( u.id ))
-    ; __append("</td>\\n            <td>\\n              <a href=\\"")
+    ; __append("\\n              ")
+    ;  } else { 
+    ; __append("\\n                <span style=\\"background: #e0f2fe; color: #0369a1; padding: 2px 6px; border-radius: 4px; font-weight: 600; font-size: 11px;\\">Shared</span>\\n              ")
+    ;  } 
+    ; __append("\\n            </td>\\n            <td>\\n              <a href=\\"")
     ; __append(escapeFn( u.file_url ))
     ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a;\\">\\n                ")
     ; __append(escapeFn( u.original_name ))
@@ -79819,7 +79898,7 @@ var require_templateEngine = __commonJS({
     ; __append(" | \\n      <b>Public Domain:</b> ")
     ; __append(escapeFn( publicUrl || 'Default R2 /uploads' ))
     ; __append(" |\\n      <b>Status:</b> ")
-    ; __append(escapeFn( isR2Configured ? 'Connected to Cloudflare S3 Endpoint' : 'Files saved to /uploads directory' ))
+    ; __append(escapeFn( isR2Configured ? 'Connected to Cloudflare R2 Storage' : 'Files saved to /uploads directory' ))
     ; __append("\\n    </p>\\n    ")
     ;  if (!isR2Configured) { 
     ; __append("\\n      <div style=\\"font-size: 12px; color: #64748b; margin-top: 8px;\\">\\n        To connect your live Cloudflare R2 bucket, provide <code>R2_ACCOUNT_ID</code>, <code>R2_ACCESS_KEY_ID</code>, <code>R2_SECRET_ACCESS_KEY</code>, and <code>R2_BUCKET_NAME</code> in your <code>.env</code> file.\\n      </div>\\n    ")
@@ -79834,9 +79913,15 @@ var require_templateEngine = __commonJS({
     ;  if (uploads && uploads.length > 0) { 
     ; __append("\\n        ")
     ;  uploads.forEach(u => { 
-    ; __append("\\n          <tr>\\n            <td>")
+    ; __append("\\n          <tr>\\n            <td>\\n              ")
+    ;  if (u.id) { 
+    ; __append("\\n                ")
     ; __append(escapeFn( u.id ))
-    ; __append("</td>\\n            <td>\\n              <a href=\\"")
+    ; __append("\\n              ")
+    ;  } else { 
+    ; __append("\\n                <span style=\\"background: #e0f2fe; color: #0369a1; padding: 2px 6px; border-radius: 4px; font-weight: 600; font-size: 11px;\\">Shared</span>\\n              ")
+    ;  } 
+    ; __append("\\n            </td>\\n            <td>\\n              <a href=\\"")
     ; __append(escapeFn( u.file_url ))
     ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a;\\">\\n                ")
     ; __append(escapeFn( u.original_name ))
@@ -85212,8 +85297,11 @@ var worker_default = {
       const isSetupSubdomain = Boolean(reqHost && reqHost === adminSubdomain);
       if (url.pathname.startsWith("/uploads/")) {
         const fileKey = decodeURIComponent(url.pathname.replace(/^\/uploads\//, ""));
-        const bucket = env2?.STORAGE_BUCKET || globalThis.STORAGE_BUCKET;
-        if (bucket && typeof bucket.get === "function") {
+        const buckets = [
+          env2?.STORAGE_BUCKET || globalThis.STORAGE_BUCKET,
+          env2?.LEGACY_STORAGE_BUCKET || globalThis.LEGACY_STORAGE_BUCKET
+        ].filter((b) => b && typeof b.get === "function");
+        for (const bucket of buckets) {
           try {
             const object = await bucket.get(fileKey);
             if (object) {

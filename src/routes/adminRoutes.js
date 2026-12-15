@@ -8,7 +8,7 @@ const config = require('../config/env');
 const { requireAuth, setAuthCookie, clearAuthCookie } = require('../middleware/auth');
 const { hashPassword } = require('../middleware/authorAuth');
 const { getAdminBase, getPublicBase, getAdminUrl, isAdminSubdomainRequest, getPublicOrigin, toAbsoluteAssetUrl } = require('../utils/adminHost');
-const { saveUploadedAsset, mountMultipartUploadRoutes } = require('../utils/uploadHelper');
+const { saveUploadedAsset, mountMultipartUploadRoutes, mergeSharedR2Files } = require('../utils/uploadHelper');
 const { getIstDateString } = require('../utils/viewTracker');
 const {
   getPostCategoryMap,
@@ -839,23 +839,24 @@ router.post('/marquees/delete/:id', async (req, res, next) => {
 // Cloudflare R2 Object Storage Manager
 router.get('/r2', async (req, res, next) => {
   try {
-    const rawUploads = await d1.prepare('SELECT * FROM uploads ORDER BY id DESC LIMIT 50').all();
+    const rawUploads = await d1.prepare('SELECT * FROM uploads ORDER BY id DESC LIMIT 200').all();
     const rawR2Files = await r2.listFiles();
-    const uploads = (rawUploads || []).map(u => ({
-      ...u,
-      file_url: toAbsoluteAssetUrl(u.file_url, req, res.locals.settings)
-    }));
-    const r2Files = (rawR2Files || []).map(f => ({
-      ...f,
-      fileUrl: toAbsoluteAssetUrl(f.fileUrl, req, res.locals.settings)
-    }));
+    const uploads = mergeSharedR2Files(
+      rawUploads,
+      rawR2Files,
+      req,
+      res.locals.settings,
+      config.cloudflare.r2.publicUrl
+    );
+    const r2Files = uploads.filter(item => item.storage_type === 'r2');
     const resolvedOrigin = getPublicOrigin(req, res.locals.settings);
+    const isR2Active = Boolean(r2.getNativeR2() || r2.isR2Configured);
 
     res.render('admin/r2-manager', {
       title: 'Cloudflare R2 Object Storage Manager',
       uploads,
       r2Files,
-      isR2Configured: r2.isR2Configured,
+      isR2Configured: isR2Active,
       bucketName: config.cloudflare.r2.bucketName,
       publicUrl: config.cloudflare.r2.publicUrl || (resolvedOrigin ? `${resolvedOrigin}/uploads` : '')
     });
@@ -904,6 +905,9 @@ router.post('/r2/delete', async (req, res, next) => {
     }
     if (id) {
       await d1.prepare('DELETE FROM uploads WHERE id = ?').bind(id).run();
+    }
+    if (file_key) {
+      await d1.prepare('DELETE FROM uploads WHERE file_key = ?').bind(file_key).run();
     }
     res.redirect(getAdminUrl(req, '/r2'));
   } catch (err) {

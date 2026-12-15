@@ -129,8 +129,11 @@ export default {
       // 1. Serve uploaded media / documents directly from Cloudflare R2 bucket if requested
       if (url.pathname.startsWith('/uploads/')) {
         const fileKey = decodeURIComponent(url.pathname.replace(/^\/uploads\//, ''));
-        const bucket = env?.STORAGE_BUCKET || globalThis.STORAGE_BUCKET;
-        if (bucket && typeof bucket.get === 'function') {
+        const buckets = [
+          env?.STORAGE_BUCKET || globalThis.STORAGE_BUCKET,
+          env?.LEGACY_STORAGE_BUCKET || globalThis.LEGACY_STORAGE_BUCKET
+        ].filter(b => b && typeof b.get === 'function');
+        for (const bucket of buckets) {
           try {
             const object = await bucket.get(fileKey);
             if (object) {

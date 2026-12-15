@@ -92,7 +92,7 @@ const config = {
         return getEnv('R2_SECRET_ACCESS_KEY', '');
       },
       get bucketName() {
-        return getEnv('R2_BUCKET_NAME', 'govtexamzone-files');
+        return getEnv('R2_BUCKET_NAME', 'odishaaspirants');
       },
       get publicUrl() {
         return getEnv('R2_PUBLIC_URL', '').replace(/\/+$/, '');

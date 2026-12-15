@@ -135,9 +135,80 @@ function mountMultipartUploadRoutes(router, express) {
   });
 }
 
+/**
+ * Derive a readable filename when a shared R2 object lacks a local D1 uploads row.
+ */
+function deriveOriginalNameFromKey(fileKey) {
+  const key = String(fileKey || '');
+  return key.replace(/^\d{10,}-/, '') || key;
+}
+
+/**
+ * Resolve asset URL under the current site's public origin (unless R2_PUBLIC_URL overrides it).
+ */
+function resolveSiteAssetUrl(fileKey, fallbackUrl, req = null, siteSettings = null, r2PublicUrl = '') {
+  const configuredPublicBase = String(r2PublicUrl || '').trim().replace(/\/+$/, '');
+  if (configuredPublicBase && fileKey) {
+    return `${configuredPublicBase}/${fileKey}`;
+  }
+  if (fileKey) {
+    return toAbsoluteAssetUrl(`/uploads/${fileKey}`, req, siteSettings);
+  }
+  return toAbsoluteAssetUrl(fallbackUrl, req, siteSettings);
+}
+
+/**
+ * Merge shared R2 bucket objects with local D1 metadata so both sites list all shared
+ * documents while rendering copyable URLs under each site's own domain.
+ */
+function mergeSharedR2Files(rawUploads = [], rawR2Files = [], req = null, siteSettings = null, r2PublicUrl = '') {
+  const localByKey = new Map();
+  for (const row of (rawUploads || [])) {
+    if (row && row.file_key && !localByKey.has(row.file_key)) {
+      localByKey.set(row.file_key, row);
+    }
+  }
+
+  const seenKeys = new Set();
+  const merged = [];
+
+  for (const r2Obj of (rawR2Files || [])) {
+    if (!r2Obj || !r2Obj.fileKey) continue;
+    seenKeys.add(r2Obj.fileKey);
+    const local = localByKey.get(r2Obj.fileKey);
+    const formattedR2Date = r2Obj.lastModified
+      ? new Date(r2Obj.lastModified).toISOString().replace('T', ' ').slice(0, 19)
+      : '';
+    merged.push({
+      id: local?.id || '',
+      original_name: local?.original_name || deriveOriginalNameFromKey(r2Obj.fileKey),
+      file_key: r2Obj.fileKey,
+      file_url: resolveSiteAssetUrl(r2Obj.fileKey, r2Obj.fileUrl, req, siteSettings, r2PublicUrl),
+      storage_type: r2Obj.storageType || local?.storage_type || 'r2',
+      mime_type: local?.mime_type || '',
+      file_size: r2Obj.size ?? local?.file_size ?? 0,
+      created_at: local?.created_at || formattedR2Date,
+      is_shared: !local
+    });
+  }
+
+  // Keep any local fallback or legacy D1 records that are not present in the current R2 listing
+  for (const row of (rawUploads || [])) {
+    if (!row || (row.file_key && seenKeys.has(row.file_key))) continue;
+    merged.push({
+      ...row,
+      file_url: resolveSiteAssetUrl(row.file_key, row.file_url, req, siteSettings, row.storage_type === 'r2' ? r2PublicUrl : ''),
+      is_shared: false
+    });
+  }
+
+  return merged;
+}
+
 module.exports = {
   MULTIPART_CHUNK_SIZE,
   recordUploadedAsset,
   saveUploadedAsset,
-  mountMultipartUploadRoutes
+  mountMultipartUploadRoutes,
+  mergeSharedR2Files
 };

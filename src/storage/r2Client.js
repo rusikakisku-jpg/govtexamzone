@@ -22,6 +22,7 @@ class R2Client {
     if (nativeR2 && typeof nativeR2.put === 'function') {
       this.nativeR2 = nativeR2;
       this.isNativeR2 = true;
+      this.isR2Configured = true;
       console.log('☁️ Native Cloudflare R2 Object Storage binding connected');
       return;
     }
@@ -60,6 +61,7 @@ class R2Client {
     if (nativeR2 && typeof nativeR2.put === 'function') {
       this.nativeR2 = nativeR2;
       this.isNativeR2 = true;
+      this.isR2Configured = true;
       return nativeR2;
     }
     return null;
@@ -414,19 +416,32 @@ class R2Client {
     return false;
   }
 
-  // List recent uploaded files
+  // List recent uploaded files (newest first across shared bucket)
   async listFiles() {
+    const sortAndLimit = (items) =>
+      items
+        .sort((a, b) => new Date(b.lastModified || 0).getTime() - new Date(a.lastModified || 0).getTime())
+        .slice(0, 200);
+
     const nativeR2 = this.getNativeR2();
     if (nativeR2) {
       try {
-        const listed = await nativeR2.list({ limit: 100 });
-        return (listed.objects || []).map(item => ({
-          fileKey: item.key,
-          fileUrl: `${config.cloudflare.r2.publicUrl || '/uploads'}/${item.key}`,
-          size: item.size,
-          lastModified: item.uploaded,
-          storageType: 'r2'
-        }));
+        const allItems = [];
+        let cursor;
+        do {
+          const listed = await nativeR2.list({ limit: 500, ...(cursor ? { cursor } : {}) });
+          for (const item of (listed.objects || [])) {
+            allItems.push({
+              fileKey: item.key,
+              fileUrl: `${config.cloudflare.r2.publicUrl || '/uploads'}/${item.key}`,
+              size: item.size,
+              lastModified: item.uploaded,
+              storageType: 'r2'
+            });
+          }
+          cursor = listed.truncated ? listed.cursor : undefined;
+        } while (cursor && allItems.length < 1000);
+        return sortAndLimit(allItems);
       } catch (err) {
         console.error('Native Cloudflare R2 list files error:', err);
         return [];
@@ -435,22 +450,29 @@ class R2Client {
 
     if (this.isR2Configured && this.s3Client) {
       try {
-        const command = new ListObjectsV2Command({
-          Bucket: config.cloudflare.r2.bucketName,
-          MaxKeys: 100
-        });
-        const response = await this.s3Client.send(command);
-        return (response.Contents || []).map(item => {
-          const publicBase = config.cloudflare.r2.publicUrl || 
-            `https://${config.cloudflare.r2.bucketName}.${config.cloudflare.r2.accountId}.r2.cloudflarestorage.com`;
-          return {
-            fileKey: item.Key,
-            fileUrl: `${publicBase}/${item.Key}`,
-            size: item.Size,
-            lastModified: item.LastModified,
-            storageType: 'r2'
-          };
-        });
+        const publicBase = config.cloudflare.r2.publicUrl ||
+          `https://${config.cloudflare.r2.bucketName}.${config.cloudflare.r2.accountId}.r2.cloudflarestorage.com`;
+        const allItems = [];
+        let continuationToken;
+        do {
+          const command = new ListObjectsV2Command({
+            Bucket: config.cloudflare.r2.bucketName,
+            MaxKeys: 500,
+            ...(continuationToken ? { ContinuationToken: continuationToken } : {})
+          });
+          const response = await this.s3Client.send(command);
+          for (const item of (response.Contents || [])) {
+            allItems.push({
+              fileKey: item.Key,
+              fileUrl: `${publicBase}/${item.Key}`,
+              size: item.Size,
+              lastModified: item.LastModified,
+              storageType: 'r2'
+            });
+          }
+          continuationToken = response.IsTruncated ? response.NextContinuationToken : undefined;
+        } while (continuationToken && allItems.length < 1000);
+        return sortAndLimit(allItems);
       } catch (err) {
         console.error('Cloudflare R2 list files error:', err);
         return [];
