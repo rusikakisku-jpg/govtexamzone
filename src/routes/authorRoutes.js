@@ -11,7 +11,7 @@ const {
   clearAuthorAuthCookie,
   getAuthorFromToken
 } = require('../middleware/authorAuth');
-const { slugify, CATEGORIES, safeJsonParse, formatDate } = require('../utils/helpers');
+const { slugify, CATEGORIES, safeJsonParse, formatDate, resolvePostDateOnSave } = require('../utils/helpers');
 const { saveUploadedAsset, mountMultipartUploadRoutes } = require('../utils/uploadHelper');
 const { getPostCategoryMap, syncPostCategoriesOnSave, publishPostWithBump } = require('../utils/postCategoryManager');
 const {
@@ -350,6 +350,7 @@ router.post('/posts/new', upload.fields([
 
     // Authors can choose status 'draft' or 'active'
     const postStatus = (status === 'draft') ? 'draft' : 'active';
+    const resolvedPostDate = resolvePostDateOnSave({ submittedPostDate: post_date });
 
     const insertRes = await d1.prepare(`
       INSERT INTO posts (
@@ -368,7 +369,7 @@ router.post('/posts/new', upload.fields([
         ?
       )
     `).bind(
-      title, finalSlug, category, department || null, post_date || null, last_date || null,
+      title, finalSlug, category, department || null, resolvedPostDate, last_date || null,
       short_desc || null, total_vacancy || null, importantDates, applicationFee,
       ageLimit, vacancyDetails, categoryDetails, how_to_apply || null, article_content || null, thumbnail || null,
       links, notificationPdf || null, admitCardUrl || null, resultUrl || null,
@@ -450,7 +451,10 @@ router.post('/posts/edit/:id', upload.fields([
     const title = req.body.title || currentPost.title;
     const category = req.body.category || currentPost.category;
     const department = req.body.department !== undefined ? req.body.department : (currentPost.department || null);
-    const post_date = req.body.post_date !== undefined ? req.body.post_date : (currentPost.post_date || null);
+    const post_date = resolvePostDateOnSave({
+      submittedPostDate: req.body.post_date,
+      existingPostDate: currentPost.post_date || ''
+    });
     const last_date = req.body.last_date !== undefined ? req.body.last_date : (currentPost.last_date || null);
     const short_desc = req.body.short_desc !== undefined ? req.body.short_desc : (currentPost.short_desc || null);
     const total_vacancy = req.body.total_vacancy !== undefined ? req.body.total_vacancy : (currentPost.total_vacancy || null);

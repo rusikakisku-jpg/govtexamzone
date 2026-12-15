@@ -40,6 +40,39 @@ function formatPrettyDate(dateInput) {
   return `${day} ${month} ${year}`;
 }
 
+/**
+ * Format a timestamp in IST (e.g. "15 December 2026 | 11:55 AM") for post_date.
+ */
+function formatCurrentIstPostDate(nowMs = Date.now()) {
+  const istOffsetMs = 330 * 60 * 1000;
+  const ist = new Date(nowMs + istOffsetMs);
+  const months = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+  const day = String(ist.getUTCDate()).padStart(2, '0');
+  const month = months[ist.getUTCMonth()];
+  const year = ist.getUTCFullYear();
+  let hours = ist.getUTCHours();
+  const minutes = String(ist.getUTCMinutes()).padStart(2, '0');
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12 || 12;
+  const hh = String(hours).padStart(2, '0');
+  return `${day} ${month} ${year} | ${hh}:${minutes} ${ampm}`;
+}
+
+/**
+ * Preserve manually edited post_date; otherwise auto-fetch current IST publish/update date.
+ */
+function resolvePostDateOnSave({ submittedPostDate, existingPostDate = '', nowMs = Date.now() }) {
+  const submitted = typeof submittedPostDate === 'string' ? submittedPostDate.trim() : '';
+  const existing = typeof existingPostDate === 'string' ? existingPostDate.trim() : '';
+  if (submitted && submitted !== existing) {
+    return submitted;
+  }
+  return formatCurrentIstPostDate(nowMs);
+}
+
 function safeJsonParse(str, fallback = []) {
   if (!str) return fallback;
   if (typeof str === 'object') return str;
@@ -105,6 +138,8 @@ module.exports = {
   slugify,
   formatDate,
   formatPrettyDate,
+  formatCurrentIstPostDate,
+  resolvePostDateOnSave,
   safeJsonParse,
   CATEGORIES
 };

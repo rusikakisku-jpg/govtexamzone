@@ -28778,6 +28778,41 @@ var require_helpers = __commonJS({
       const year = date.getFullYear();
       return `${day} ${month} ${year}`;
     }
+    function formatCurrentIstPostDate(nowMs = Date.now()) {
+      const istOffsetMs = 330 * 60 * 1e3;
+      const ist = new Date(nowMs + istOffsetMs);
+      const months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December"
+      ];
+      const day = String(ist.getUTCDate()).padStart(2, "0");
+      const month = months[ist.getUTCMonth()];
+      const year = ist.getUTCFullYear();
+      let hours = ist.getUTCHours();
+      const minutes = String(ist.getUTCMinutes()).padStart(2, "0");
+      const ampm = hours >= 12 ? "PM" : "AM";
+      hours = hours % 12 || 12;
+      const hh = String(hours).padStart(2, "0");
+      return `${day} ${month} ${year} | ${hh}:${minutes} ${ampm}`;
+    }
+    function resolvePostDateOnSave({ submittedPostDate, existingPostDate = "", nowMs = Date.now() }) {
+      const submitted = typeof submittedPostDate === "string" ? submittedPostDate.trim() : "";
+      const existing = typeof existingPostDate === "string" ? existingPostDate.trim() : "";
+      if (submitted && submitted !== existing) {
+        return submitted;
+      }
+      return formatCurrentIstPostDate(nowMs);
+    }
     function safeJsonParse(str, fallback = []) {
       if (!str) return fallback;
       if (typeof str === "object") return str;
@@ -28841,6 +28876,8 @@ var require_helpers = __commonJS({
       slugify,
       formatDate,
       formatPrettyDate,
+      formatCurrentIstPostDate,
+      resolvePostDateOnSave,
       safeJsonParse,
       CATEGORIES
     };
@@ -29038,7 +29075,7 @@ var require_auth = __commonJS({
 var require_postCategoryManager = __commonJS({
   "src/utils/postCategoryManager.js"(exports, module) {
     var d1 = require_d1Client();
-    var { CATEGORIES, safeJsonParse } = require_helpers();
+    var { CATEGORIES, safeJsonParse, formatCurrentIstPostDate } = require_helpers();
     function getUtcTimestamp() {
       return (/* @__PURE__ */ new Date()).toISOString().replace("T", " ").slice(0, 19);
     }
@@ -29234,7 +29271,8 @@ var require_postCategoryManager = __commonJS({
     async function publishPostWithBump(post) {
       if (!post || !post.id) return;
       const nowTs = getUtcTimestamp();
-      await d1.prepare("UPDATE posts SET status = 'active', updated_at = ? WHERE id = ?").bind(nowTs, post.id).run();
+      const postDateText = formatCurrentIstPostDate();
+      await d1.prepare("UPDATE posts SET status = 'active', post_date = ?, updated_at = ? WHERE id = ?").bind(postDateText, nowTs, post.id).run();
       if (post.category) {
         await d1.prepare(`
       INSERT INTO post_categories (post_id, category, display_title, bumped_at)
@@ -76005,7 +76043,7 @@ var require_adminRoutes = __commonJS({
       buildPreviewPostFromBody,
       renderPostPreview
     } = require_previewToken();
-    var { slugify, CATEGORIES, safeJsonParse, formatDate } = require_helpers();
+    var { slugify, CATEGORIES, safeJsonParse, formatDate, resolvePostDateOnSave } = require_helpers();
     var upload = multer({
       storage: multer.memoryStorage(),
       limits: { fileSize: 25 * 1024 * 1024 }
@@ -76326,6 +76364,7 @@ var require_adminRoutes = __commonJS({
         const categoryDetails = req.body.category_details ? req.body.category_details : "[]";
         const links = req.body.links ? req.body.links : "[]";
         const authorId = author_id ? parseInt(author_id, 10) || 1 : 1;
+        const resolvedPostDate = resolvePostDateOnSave({ submittedPostDate: post_date });
         const insertRes = await d1.prepare(`
       INSERT INTO posts (
         title, slug, category, department, post_date, last_date,
@@ -76347,7 +76386,7 @@ var require_adminRoutes = __commonJS({
           finalSlug,
           category,
           department || null,
-          post_date || null,
+          resolvedPostDate,
           last_date || null,
           short_desc || null,
           total_vacancy || null,
@@ -76428,7 +76467,10 @@ var require_adminRoutes = __commonJS({
         const title = req.body.title || currentPost.title;
         const category = req.body.category || currentPost.category;
         const department = req.body.department !== void 0 ? req.body.department : currentPost.department || null;
-        const post_date = req.body.post_date !== void 0 ? req.body.post_date : currentPost.post_date || null;
+        const post_date = resolvePostDateOnSave({
+          submittedPostDate: req.body.post_date,
+          existingPostDate: currentPost.post_date || ""
+        });
         const last_date = req.body.last_date !== void 0 ? req.body.last_date : currentPost.last_date || null;
         const short_desc = req.body.short_desc !== void 0 ? req.body.short_desc : currentPost.short_desc || null;
         const total_vacancy = req.body.total_vacancy !== void 0 ? req.body.total_vacancy : currentPost.total_vacancy || null;
@@ -77063,7 +77105,7 @@ var require_authorRoutes = __commonJS({
       clearAuthorAuthCookie,
       getAuthorFromToken
     } = require_authorAuth();
-    var { slugify, CATEGORIES, safeJsonParse, formatDate } = require_helpers();
+    var { slugify, CATEGORIES, safeJsonParse, formatDate, resolvePostDateOnSave } = require_helpers();
     var { saveUploadedAsset, mountMultipartUploadRoutes } = require_uploadHelper();
     var { getPostCategoryMap, syncPostCategoriesOnSave, publishPostWithBump } = require_postCategoryManager();
     var {
@@ -77347,6 +77389,7 @@ var require_authorRoutes = __commonJS({
         const categoryDetails = req.body.category_details ? req.body.category_details : "[]";
         const links = req.body.links ? req.body.links : "[]";
         const postStatus = status === "draft" ? "draft" : "active";
+        const resolvedPostDate = resolvePostDateOnSave({ submittedPostDate: post_date });
         const insertRes = await d1.prepare(`
       INSERT INTO posts (
         title, slug, category, department, post_date, last_date,
@@ -77368,7 +77411,7 @@ var require_authorRoutes = __commonJS({
           finalSlug,
           category,
           department || null,
-          post_date || null,
+          resolvedPostDate,
           last_date || null,
           short_desc || null,
           total_vacancy || null,
@@ -77455,7 +77498,10 @@ var require_authorRoutes = __commonJS({
         const title = req.body.title || currentPost.title;
         const category = req.body.category || currentPost.category;
         const department = req.body.department !== void 0 ? req.body.department : currentPost.department || null;
-        const post_date = req.body.post_date !== void 0 ? req.body.post_date : currentPost.post_date || null;
+        const post_date = resolvePostDateOnSave({
+          submittedPostDate: req.body.post_date,
+          existingPostDate: currentPost.post_date || ""
+        });
         const last_date = req.body.last_date !== void 0 ? req.body.last_date : currentPost.last_date || null;
         const short_desc = req.body.short_desc !== void 0 ? req.body.short_desc : currentPost.short_desc || null;
         const total_vacancy = req.body.total_vacancy !== void 0 ? req.body.total_vacancy : currentPost.total_vacancy || null;
@@ -79138,9 +79184,9 @@ var require_templateEngine = __commonJS({
     ; __append( include('../partials/post-category-history') )
     ; __append("\\n\\n    <!-- Row 2: Department, Dates -->\\n    <div class=\\"form-row\\">\\n      <div class=\\"form-group\\">\\n        <label for=\\"department\\">Department / Board</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"department\\" \\n          name=\\"department\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. Staff Selection Commission (SSC)\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.department : '' ))
-    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"post_date\\">Post Date / Update Text</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"post_date\\" \\n          name=\\"post_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 24 September 2026 | 10:15 AM\\" \\n          value=\\"")
+    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"post_date\\">Post Date / Update Text</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"post_date\\" \\n          name=\\"post_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"Auto-set on publish/update (or enter custom)\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.post_date : '' ))
-    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"last_date\\">Last Date</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"last_date\\" \\n          name=\\"last_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 25/10/2026\\" \\n          value=\\"")
+    ; __append("\\"\\n        >\\n        <small style=\\"color: #64748b; font-size: 11px; display: block; margin-top: 4px;\\">Auto-updates to current date on Publish/Update unless manually changed.</small>\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"last_date\\">Last Date</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"last_date\\" \\n          name=\\"last_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 25/10/2026\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.last_date : '' ))
     ; __append("\\"\\n        >\\n      </div>\\n    </div>\\n\\n    <!-- Short Description -->\\n    <div class=\\"form-group\\">\\n      <label for=\\"short_desc\\">Short Information</label>\\n      <textarea \\n        id=\\"short_desc\\" \\n        name=\\"short_desc\\" \\n        class=\\"form-control\\" \\n        rows=\\"3\\" \\n        placeholder=\\"Brief overview of recruitment or exam results...\\"\\n      >")
     ; __append(escapeFn( post ? post.short_desc : '' ))
@@ -79274,9 +79320,9 @@ var require_templateEngine = __commonJS({
     ; __append( include('../partials/post-category-history') )
     ; __append("\\n\\n    <!-- Row 2: Department, Dates -->\\n    <div class=\\"form-row\\">\\n      <div class=\\"form-group\\">\\n        <label for=\\"department\\">Department / Board</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"department\\" \\n          name=\\"department\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. Staff Selection Commission (SSC)\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.department : '' ))
-    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"post_date\\">Post Date / Update Text</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"post_date\\" \\n          name=\\"post_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 24 September 2026 | 10:15 AM\\" \\n          value=\\"")
+    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"post_date\\">Post Date / Update Text</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"post_date\\" \\n          name=\\"post_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"Auto-set on publish/update (or enter custom)\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.post_date : '' ))
-    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"last_date\\">Last Date</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"last_date\\" \\n          name=\\"last_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 25/10/2026\\" \\n          value=\\"")
+    ; __append("\\"\\n        >\\n        <small style=\\"color: #64748b; font-size: 11px; display: block; margin-top: 4px;\\">Auto-updates to current date on Publish/Update unless manually changed.</small>\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"last_date\\">Last Date</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"last_date\\" \\n          name=\\"last_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 25/10/2026\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.last_date : '' ))
     ; __append("\\"\\n        >\\n      </div>\\n    </div>\\n\\n    <!-- Short Description -->\\n    <div class=\\"form-group\\">\\n      <label for=\\"short_desc\\">Short Information</label>\\n      <textarea \\n        id=\\"short_desc\\" \\n        name=\\"short_desc\\" \\n        class=\\"form-control\\" \\n        rows=\\"3\\" \\n        placeholder=\\"Brief overview of recruitment or exam results...\\"\\n      >")
     ; __append(escapeFn( post ? post.short_desc : '' ))
@@ -80456,9 +80502,9 @@ var require_templateEngine = __commonJS({
     ; __append( include('../partials/post-category-history') )
     ; __append("\\n\\n    <!-- Row 2: Department, Dates -->\\n    <div class=\\"form-row\\">\\n      <div class=\\"form-group\\">\\n        <label for=\\"department\\">Department / Board</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"department\\" \\n          name=\\"department\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. Staff Selection Commission (SSC)\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.department : '' ))
-    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"post_date\\">Post Date / Update Text</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"post_date\\" \\n          name=\\"post_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 24 September 2026 | 10:15 AM\\" \\n          value=\\"")
+    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"post_date\\">Post Date / Update Text</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"post_date\\" \\n          name=\\"post_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"Auto-set on publish/update (or enter custom)\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.post_date : '' ))
-    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"last_date\\">Last Date</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"last_date\\" \\n          name=\\"last_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 25/10/2026\\" \\n          value=\\"")
+    ; __append("\\"\\n        >\\n        <small style=\\"color: #64748b; font-size: 11px; display: block; margin-top: 4px;\\">Auto-updates to current date on Publish/Update unless manually changed.</small>\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"last_date\\">Last Date</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"last_date\\" \\n          name=\\"last_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 25/10/2026\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.last_date : '' ))
     ; __append("\\"\\n        >\\n      </div>\\n    </div>\\n\\n    <!-- Short Description -->\\n    <div class=\\"form-group\\">\\n      <label for=\\"short_desc\\">Short Information</label>\\n      <textarea \\n        id=\\"short_desc\\" \\n        name=\\"short_desc\\" \\n        class=\\"form-control\\" \\n        rows=\\"3\\" \\n        placeholder=\\"Brief summary of notification...\\"\\n      >")
     ; __append(escapeFn( post ? post.short_desc : '' ))
@@ -80572,9 +80618,9 @@ var require_templateEngine = __commonJS({
     ; __append( include('../partials/post-category-history') )
     ; __append("\\n\\n    <!-- Row 2: Department, Dates -->\\n    <div class=\\"form-row\\">\\n      <div class=\\"form-group\\">\\n        <label for=\\"department\\">Department / Board</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"department\\" \\n          name=\\"department\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. Staff Selection Commission (SSC)\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.department : '' ))
-    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"post_date\\">Post Date / Update Text</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"post_date\\" \\n          name=\\"post_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 24 September 2026 | 10:15 AM\\" \\n          value=\\"")
+    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"post_date\\">Post Date / Update Text</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"post_date\\" \\n          name=\\"post_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"Auto-set on publish/update (or enter custom)\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.post_date : '' ))
-    ; __append("\\"\\n        >\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"last_date\\">Last Date</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"last_date\\" \\n          name=\\"last_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 25/10/2026\\" \\n          value=\\"")
+    ; __append("\\"\\n        >\\n        <small style=\\"color: #64748b; font-size: 11px; display: block; margin-top: 4px;\\">Auto-updates to current date on Publish/Update unless manually changed.</small>\\n      </div>\\n\\n      <div class=\\"form-group\\">\\n        <label for=\\"last_date\\">Last Date</label>\\n        <input \\n          type=\\"text\\" \\n          id=\\"last_date\\" \\n          name=\\"last_date\\" \\n          class=\\"form-control\\" \\n          placeholder=\\"e.g. 25/10/2026\\" \\n          value=\\"")
     ; __append(escapeFn( post ? post.last_date : '' ))
     ; __append("\\"\\n        >\\n      </div>\\n    </div>\\n\\n    <!-- Short Description -->\\n    <div class=\\"form-group\\">\\n      <label for=\\"short_desc\\">Short Information</label>\\n      <textarea \\n        id=\\"short_desc\\" \\n        name=\\"short_desc\\" \\n        class=\\"form-control\\" \\n        rows=\\"3\\" \\n        placeholder=\\"Brief summary of notification...\\"\\n      >")
     ; __append(escapeFn( post ? post.short_desc : '' ))

@@ -1,5 +1,5 @@
 const d1 = require('../db/d1Client');
-const { CATEGORIES, safeJsonParse } = require('./helpers');
+const { CATEGORIES, safeJsonParse, formatCurrentIstPostDate } = require('./helpers');
 
 function getUtcTimestamp() {
   return new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -258,8 +258,9 @@ function getVisibleCategoriesMap(settings = {}, categoryCounts = []) {
 async function publishPostWithBump(post) {
   if (!post || !post.id) return;
   const nowTs = getUtcTimestamp();
-  await d1.prepare("UPDATE posts SET status = 'active', updated_at = ? WHERE id = ?")
-    .bind(nowTs, post.id)
+  const postDateText = formatCurrentIstPostDate();
+  await d1.prepare("UPDATE posts SET status = 'active', post_date = ?, updated_at = ? WHERE id = ?")
+    .bind(postDateText, nowTs, post.id)
     .run();
 
   if (post.category) {
