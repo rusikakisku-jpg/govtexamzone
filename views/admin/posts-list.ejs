@@ -1,43 +1,83 @@
 <%- include('../partials/admin-nav', { currentPath: '/admin/posts' }) %>
+<%
+  const postsAdminBase = (typeof adminBase !== 'undefined' ? adminBase : '/admin');
+  const postsPublicBase = (typeof publicBase !== 'undefined' ? publicBase : '');
+  const curStatus = typeof selectedStatus !== 'undefined' ? selectedStatus : '';
+  const buildStatusHref = (st) => {
+    const qs = [];
+    if (st) qs.push('status=' + encodeURIComponent(st));
+    if (selectedCategory) qs.push('category=' + encodeURIComponent(selectedCategory));
+    if (search) qs.push('search=' + encodeURIComponent(search));
+    return postsAdminBase + '/posts' + (qs.length ? ('?' + qs.join('&')) : '');
+  };
+%>
 
-<div class="admin-card">
-  <div class="admin-card-header">
-    <div>
-      <h2>All Examination &amp; Job Notifications (<%= posts ? posts.length : 0 %>)</h2>
-      <div style="font-size: 12.5px; color: #64748b; margin-top: 2px;">Search, filter, update or delete notifications across all 8 Govt Exam Zone categories</div>
+<div class="admin-card posts-pro-card">
+  <!-- Modern SaaS Header -->
+  <div class="posts-pro-header">
+    <div class="posts-pro-title-wrap">
+      <div class="posts-pro-title-row">
+        <h2>Manage Notifications</h2>
+        <span class="posts-count-pill"><%= posts ? posts.length : 0 %> shown</span>
+      </div>
+      <p class="posts-pro-subtitle">Search, review drafts, publish live, and manage notifications across all 8 Govt Exam Zone categories.</p>
     </div>
-    <a href="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/new" class="btn btn-primary">➕ Create New Post</a>
+    <a href="<%= postsAdminBase %>/posts/new" class="btn btn-primary posts-create-btn">
+      <span>➕</span>
+      <span>Create New Post</span>
+    </a>
   </div>
 
+  <!-- Feedback Alerts -->
   <% if (typeof success !== 'undefined' && success === 'draft') { %>
-    <div style="background: #fef3c7; border: 1px solid #fcd34d; color: #92400e; padding: 12px 16px; border-radius: 6px; margin-bottom: 20px; font-weight: 600;">
-      📝 Post saved as <strong>Draft</strong>! Click <strong>Preview</strong> below to review how it looks before publishing live.
+    <div class="posts-alert posts-alert-warning">
+      <span>📝</span>
+      <div>Post saved as <strong>Draft</strong>! Click <strong>Preview</strong> below to review before publishing live.</div>
     </div>
   <% } else if (typeof success !== 'undefined' && (success === 'published' || success === 'created')) { %>
-    <div style="background: #dcfce7; border: 1px solid #86efac; color: #166534; padding: 12px 16px; border-radius: 6px; margin-bottom: 20px; font-weight: 600;">
-      🚀 Post published live successfully!
+    <div class="posts-alert posts-alert-success">
+      <span>🚀</span>
+      <div>Post published live successfully!</div>
     </div>
   <% } else if (typeof success !== 'undefined' && success === 'updated') { %>
-    <div style="background: #dcfce7; border: 1px solid #86efac; color: #166534; padding: 12px 16px; border-radius: 6px; margin-bottom: 20px; font-weight: 600;">
-      ✅ Post successfully updated!
+    <div class="posts-alert posts-alert-success">
+      <span>✅</span>
+      <div>Post updated successfully!</div>
     </div>
   <% } else if (typeof success !== 'undefined' && success === 'deleted') { %>
-    <div style="background: #fee2e2; border: 1px solid #fca5a5; color: #991b1b; padding: 12px 16px; border-radius: 6px; margin-bottom: 20px; font-weight: 600;">
-      🗑️ Post deleted successfully!
+    <div class="posts-alert posts-alert-danger">
+      <span>🗑️</span>
+      <div>Post deleted successfully!</div>
     </div>
   <% } %>
 
-  <!-- Filters Bar -->
-  <form method="GET" action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts" class="admin-filter-form" style="display: flex; gap: 10px; margin-bottom: 22px; flex-wrap: wrap; background: #f8fafc; padding: 14px; border-radius: 8px; border: 1px solid #e2e8f0; align-items: center;">
-    <input 
-      type="text" 
-      name="search" 
-      class="form-control" 
-      style="max-width: 300px;" 
-      placeholder="🔍 Search title or department..." 
-      value="<%= search %>"
-    >
-    <select name="category" class="form-control" style="max-width: 210px;">
+  <!-- Quick Status Segmented Tabs -->
+  <div class="posts-status-tabs" role="tablist" aria-label="Filter posts by status">
+    <a href="<%= buildStatusHref('') %>" class="posts-status-tab <%= !curStatus ? 'active' : '' %>">All Posts</a>
+    <a href="<%= buildStatusHref('active') %>" class="posts-status-tab <%= curStatus === 'active' ? 'active' : '' %>">
+      <span class="status-dot dot-live"></span> Published
+    </a>
+    <a href="<%= buildStatusHref('draft') %>" class="posts-status-tab <%= curStatus === 'draft' ? 'active' : '' %>">
+      <span class="status-dot dot-draft"></span> Drafts
+    </a>
+    <a href="<%= buildStatusHref('archived') %>" class="posts-status-tab <%= curStatus === 'archived' ? 'active' : '' %>">
+      <span class="status-dot dot-arch"></span> Archived
+    </a>
+  </div>
+
+  <!-- Sleek Filter Bar -->
+  <form method="GET" action="<%= postsAdminBase %>/posts" class="admin-filter-form posts-filter-bar">
+    <div class="posts-search-wrap">
+      <span class="posts-search-icon" aria-hidden="true">🔍</span>
+      <input
+        type="text"
+        name="search"
+        class="form-control posts-search-input"
+        placeholder="Search notification title or keyword..."
+        value="<%= search %>"
+      >
+    </div>
+    <select name="category" class="form-control posts-filter-select">
       <option value="">All Categories (8)</option>
       <% Object.keys(categories).forEach(key => { %>
         <option value="<%= key %>" <%= selectedCategory === key ? 'selected' : '' %>>
@@ -45,68 +85,90 @@
         </option>
       <% }) %>
     </select>
-    <select name="status" class="form-control" style="max-width: 170px;" onchange="this.form.submit()">
+    <select name="status" class="form-control posts-filter-select posts-status-select" onchange="this.form.submit()">
       <option value="">All Status</option>
-      <option value="active" <%= (typeof selectedStatus !== 'undefined' && selectedStatus === 'active') ? 'selected' : '' %>>Published (Active)</option>
-      <option value="draft" <%= (typeof selectedStatus !== 'undefined' && selectedStatus === 'draft') ? 'selected' : '' %>>Draft</option>
-      <option value="archived" <%= (typeof selectedStatus !== 'undefined' && selectedStatus === 'archived') ? 'selected' : '' %>>Archived</option>
+      <option value="active" <%= curStatus === 'active' ? 'selected' : '' %>>Published (Active)</option>
+      <option value="draft" <%= curStatus === 'draft' ? 'selected' : '' %>>Draft</option>
+      <option value="archived" <%= curStatus === 'archived' ? 'selected' : '' %>>Archived</option>
     </select>
-    <button type="submit" class="btn btn-primary btn-sm" style="padding: 9px 16px;">Filter Results</button>
-    <% if (search || selectedCategory || (typeof selectedStatus !== 'undefined' && selectedStatus)) { %>
-      <a href="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts" class="btn btn-secondary btn-sm" style="padding: 8px 14px;">Reset</a>
-    <% } %>
+    <div class="posts-filter-actions">
+      <button type="submit" class="btn btn-primary btn-sm posts-filter-btn">Apply Filter</button>
+      <% if (search || selectedCategory || curStatus) { %>
+        <a href="<%= postsAdminBase %>/posts" class="btn btn-secondary btn-sm posts-filter-btn">Reset</a>
+      <% } %>
+    </div>
   </form>
 
-  <div class="admin-table-responsive">
-    <table class="admin-table">
+  <!-- Modern SaaS Table / Mobile Cards -->
+  <div class="admin-table-responsive posts-pro-table-wrap">
+    <table class="admin-table posts-pro-table">
       <thead>
         <tr>
-          <th style="width: 54px;">ID</th>
-          <th>Notification Title</th>
-          <th style="width: 130px;">Category</th>
-          <th style="width: 115px;">Last Date</th>
-          <th style="width: 100px;">Status</th>
-          <th style="width: 190px; text-align: right;">Actions</th>
+          <th style="width: 68px;">ID</th>
+          <th>Notification</th>
+          <th style="width: 145px;">Category</th>
+          <th style="width: 130px;">Last Date</th>
+          <th style="width: 115px;">Status</th>
+          <th style="width: 240px; text-align: right;">Actions</th>
         </tr>
       </thead>
       <tbody>
         <% if (posts && posts.length > 0) { %>
           <% posts.forEach(post => { %>
+            <%
+              const catLabel = (categories[post.category] && categories[post.category].name) ? categories[post.category].name : post.category;
+              const viewHref = post.status === 'active'
+                ? (postsPublicBase + '/post/' + post.slug)
+                : (post.previewUrl || (postsAdminBase + '/posts/preview/' + post.id));
+            %>
             <tr>
-              <td style="font-weight: 600; color: #64748b;">#<%= post.id %></td>
-              <td style="min-width: 0;">
-                <a href="<%= post.status === 'active' ? ((typeof publicBase !== 'undefined' ? publicBase : '') + '/post/' + post.slug) : (post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id)) %>" target="_blank" style="font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: flex-start; gap: 5px; max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word;">
-                  <span style="min-width: 0; overflow-wrap: anywhere;"><%= post.title %></span>
-                  <span style="font-size: 11px; color: #94a3b8; flex-shrink: 0;">↗</span>
+              <td class="posts-col-id" data-label="ID">
+                <span class="posts-id-badge">#<%= post.id %></span>
+              </td>
+              <td class="posts-col-title" data-label="Notification">
+                <a href="<%= viewHref %>" target="_blank" class="posts-title-link">
+                  <span><%= post.title %></span>
+                  <span class="posts-ext-arrow" aria-hidden="true">↗</span>
                 </a>
-                <% if (post.is_featured) { %>
-                  <span style="background: #fef08a; color: #854d0e; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; margin-top: 3px; display: inline-block;">★ FEATURED</span>
+                <div class="posts-meta-sub">
+                  <span class="posts-slug-chip">/post/<%= post.slug %></span>
+                  <% if (post.is_featured) { %>
+                    <span class="posts-featured-chip">★ Featured</span>
+                  <% } %>
+                </div>
+              </td>
+              <td class="posts-col-cat" data-label="Category">
+                <span class="posts-cat-pill cat-<%= post.category %>"><%= catLabel %></span>
+              </td>
+              <td class="posts-col-date" data-label="Last Date">
+                <% if (post.last_date) { %>
+                  <span class="posts-date-chip">📅 <%= post.last_date %></span>
+                <% } else { %>
+                  <span class="posts-date-empty">—</span>
                 <% } %>
               </td>
-              <td>
-                <span style="background: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 12px; font-size: 11.5px; font-weight: 700; text-transform: capitalize; display: inline-block;">
-                  <%= post.category %>
-                </span>
+              <td class="posts-col-status" data-label="Status">
+                <% if (post.status === 'active') { %>
+                  <span class="posts-status-badge status-live"><span class="status-dot dot-live"></span>Published</span>
+                <% } else if (post.status === 'draft') { %>
+                  <span class="posts-status-badge status-draft"><span class="status-dot dot-draft"></span>Draft</span>
+                <% } else { %>
+                  <span class="posts-status-badge status-arch"><span class="status-dot dot-arch"></span><%= post.status %></span>
+                <% } %>
               </td>
-              <td style="font-size: 12.5px; color: #c62828; font-weight: 600;"><%= post.last_date || '-' %></td>
-              <td>
-                <span style="background: <%= post.status === 'active' ? '#ecfdf5' : '#fffbeb' %>; color: <%= post.status === 'active' ? '#059669' : '#d97706' %>; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700; display: inline-block;">
-                  ● <%= post.status === 'active' ? 'Published' : (post.status === 'draft' ? 'Draft' : post.status) %>
-                </span>
-              </td>
-              <td class="admin-actions-cell">
+              <td class="admin-actions-cell posts-col-actions">
                 <div class="admin-actions-wrap">
                   <% if (post.status !== 'active') { %>
-                    <a href="<%= post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id) %>" target="_blank" class="btn btn-secondary btn-sm" style="background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">👁️ Preview</a>
-                    <form action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/publish/<%= post.id %>" method="POST" style="display: inline-block; margin: 0;" onsubmit="return confirm('Publish this post live now?');">
-                      <button type="submit" class="btn btn-primary btn-sm" style="background: #16a34a; border-color: #15803d;">🚀 Publish</button>
+                    <a href="<%= post.previewUrl || (postsAdminBase + '/posts/preview/' + post.id) %>" target="_blank" class="posts-act-btn act-preview" title="Preview Draft">👁️ Preview</a>
+                    <form action="<%= postsAdminBase %>/posts/publish/<%= post.id %>" method="POST" style="display: inline-block; margin: 0;" onsubmit="return confirm('Publish this post live now?');">
+                      <button type="submit" class="posts-act-btn act-publish" title="Publish Live">🚀 Publish</button>
                     </form>
                   <% } else { %>
-                    <a href="<%= (typeof publicBase !== 'undefined' ? publicBase : '') %>/post/<%= post.slug %>" target="_blank" class="btn btn-secondary btn-sm">View</a>
+                    <a href="<%= postsPublicBase %>/post/<%= post.slug %>" target="_blank" class="posts-act-btn act-view" title="View Live Post">🔗 View</a>
                   <% } %>
-                  <a href="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/edit/<%= post.id %>" class="btn btn-secondary btn-sm">Edit</a>
-                  <form action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/delete/<%= post.id %>" method="POST" style="display: inline-block; margin: 0;" onsubmit="return confirm('Permanently delete this notification?');">
-                    <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                  <a href="<%= postsAdminBase %>/posts/edit/<%= post.id %>" class="posts-act-btn act-edit" title="Edit Post">✏️ Edit</a>
+                  <form action="<%= postsAdminBase %>/posts/delete/<%= post.id %>" method="POST" style="display: inline-block; margin: 0;" onsubmit="return confirm('Permanently delete this notification?');">
+                    <button type="submit" class="posts-act-btn act-delete" title="Delete Post">🗑️</button>
                   </form>
                 </div>
               </td>
@@ -114,8 +176,10 @@
           <% }) %>
         <% } else { %>
           <tr>
-            <td colspan="6" style="text-align: center; padding: 35px; color: #64748b;">
-              No notifications found matching your search criteria.
+            <td colspan="6" class="posts-empty-state">
+              <div class="posts-empty-icon">📭</div>
+              <div class="posts-empty-title">No notifications found</div>
+              <div class="posts-empty-sub">Try clearing your filters or create a new notification.</div>
             </td>
           </tr>
         <% } %>
