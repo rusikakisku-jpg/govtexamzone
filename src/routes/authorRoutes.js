@@ -13,7 +13,7 @@ const {
 } = require('../middleware/authorAuth');
 const { slugify, CATEGORIES, safeJsonParse, formatDate } = require('../utils/helpers');
 const { saveUploadedAsset, mountMultipartUploadRoutes } = require('../utils/uploadHelper');
-const { getPostCategoryMap, syncPostCategoriesOnSave } = require('../utils/postCategoryManager');
+const { getPostCategoryMap, syncPostCategoriesOnSave, publishPostWithBump } = require('../utils/postCategoryManager');
 const {
   buildDraftPreviewUrl,
   buildPreviewPostFromBody,
@@ -169,11 +169,11 @@ router.get(['/', '/dashboard'], async (req, res, next) => {
       viewsRow = await d1.prepare('SELECT SUM(views) as total_views FROM posts').first();
 
       recentPosts = await d1.prepare(`
-        SELECT p.id, p.title, p.slug, p.category, p.post_date, p.views, p.status, p.created_at, p.author_id,
+        SELECT p.id, p.title, p.slug, p.category, p.post_date, p.views, p.status, p.created_at, p.updated_at, p.author_id,
                COALESCE(a.name, 'Editorial Desk') as author_name
         FROM posts p 
         LEFT JOIN authors a ON p.author_id = a.id
-        ORDER BY p.id DESC LIMIT 10
+        ORDER BY COALESCE(p.updated_at, p.created_at) DESC, p.id DESC LIMIT 10
       `).all();
     } else {
       // Author strictly sees their own post counts and articles
@@ -183,10 +183,10 @@ router.get(['/', '/dashboard'], async (req, res, next) => {
       viewsRow = await d1.prepare('SELECT SUM(views) as total_views FROM posts WHERE author_id = ?').bind(author.id).first();
 
       recentPosts = await d1.prepare(`
-        SELECT id, title, slug, category, post_date, views, status, created_at, author_id
+        SELECT id, title, slug, category, post_date, views, status, created_at, updated_at, author_id
         FROM posts 
         WHERE author_id = ?
-        ORDER BY id DESC LIMIT 10
+        ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 10
       `).bind(author.id).all();
     }
 
@@ -248,7 +248,9 @@ router.get('/posts', async (req, res, next) => {
       params.push(`%${search}%`, `%${search}%`);
     }
 
-    query += ' ORDER BY ' + (isEditor ? 'p.id' : 'id') + ' DESC LIMIT 100';
+    query += isEditor
+      ? ' ORDER BY COALESCE(p.updated_at, p.created_at) DESC, p.id DESC LIMIT 100'
+      : ' ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 100';
 
     const rawPosts = await d1.prepare(query).bind(...params).all();
     const posts = (rawPosts || []).map(p => ({
@@ -380,7 +382,8 @@ router.post('/posts/new', upload.fields([
       primaryCategory: category,
       newTitle: title,
       previousPost: null,
-      body: req.body
+      body: req.body,
+      newStatus: postStatus
     });
     globalThis.__invalidateCategoryCache?.();
 
@@ -534,7 +537,8 @@ router.post('/posts/edit/:id', upload.fields([
       primaryCategory: category,
       newTitle: title,
       previousPost: currentPost,
-      body: req.body
+      body: req.body,
+      newStatus: postStatus
     });
     globalThis.__invalidateCategoryCache?.();
 
@@ -593,7 +597,7 @@ router.post('/posts/publish/:id', async (req, res, next) => {
     if (!req.isEditor && post.author_id !== req.author.id) {
       return res.status(403).send('Access Denied: You cannot publish articles belonging to another author.');
     }
-    await d1.prepare("UPDATE posts SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(post.id).run();
+    await publishPostWithBump(post);
     globalThis.__invalidateCategoryCache?.();
     res.redirect('/author-portal/posts?success=published');
   } catch (err) {

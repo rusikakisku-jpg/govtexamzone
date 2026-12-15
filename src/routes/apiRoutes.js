@@ -17,7 +17,7 @@ router.get('/search', async (req, res) => {
       SELECT id, title, slug, category, department, post_date, last_date
       FROM posts 
       WHERE (title LIKE ? OR department LIKE ?) AND status = 'active'
-      ORDER BY id DESC LIMIT 10
+      ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 10
     `).bind(term, term).all();
 
     res.json({
@@ -46,7 +46,7 @@ router.get('/posts', async (req, res) => {
       params.push(category);
     }
 
-    query += ' ORDER BY id DESC LIMIT ? OFFSET ?';
+    query += ' ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT ? OFFSET ?';
     params.push(limit, offset);
 
     const posts = await d1.prepare(query).bind(...params).all();
@@ -164,7 +164,7 @@ router.get('/authors/:slug', async (req, res) => {
     if (!author) {
       return res.status(404).json({ success: false, error: 'Author not found' });
     }
-    const posts = await d1.prepare('SELECT id, title, slug, category, department, post_date FROM posts WHERE author_id = ? AND status = "active" ORDER BY id DESC LIMIT 50').bind(author.id).all();
+    const posts = await d1.prepare('SELECT id, title, slug, category, department, post_date FROM posts WHERE author_id = ? AND status = "active" ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 50').bind(author.id).all();
     res.json({ success: true, data: { ...author, posts } });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

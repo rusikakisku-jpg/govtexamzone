@@ -13,6 +13,7 @@ const { getIstDateString } = require('../utils/viewTracker');
 const {
   getPostCategoryMap,
   syncPostCategoriesOnSave,
+  publishPostWithBump,
   cleanupPostRelations,
   fetchAllCategoryCounts
 } = require('../utils/postCategoryManager');
@@ -236,8 +237,8 @@ router.get('/', async (req, res, next) => {
       d1.prepare('SELECT COUNT(*) as count FROM posts').first(),
       d1.prepare('SELECT category, COUNT(*) as count FROM posts GROUP BY category').all(),
       d1.prepare(`
-        SELECT id, title, slug, category, department, post_date, views, status, created_at
-        FROM posts ORDER BY id DESC LIMIT 10
+        SELECT id, title, slug, category, department, post_date, views, status, created_at, updated_at
+        FROM posts ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 10
       `).all(),
       d1.prepare('SELECT COUNT(*) as count FROM uploads').first(),
       getDashboardAnalytics()
@@ -282,7 +283,7 @@ router.get('/posts', async (req, res, next) => {
       params.push(`%${search}%`, `%${search}%`);
     }
 
-    query += ' ORDER BY id DESC LIMIT 100';
+    query += ' ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 100';
 
     const rawPosts = await d1.prepare(query).bind(...params).all();
     const publicBase = res.locals.publicBase || '';
@@ -413,7 +414,8 @@ router.post('/posts/new', upload.fields([
       primaryCategory: category,
       newTitle: title,
       previousPost: null,
-      body: req.body
+      body: req.body,
+      newStatus: status || 'active'
     });
     globalThis.__invalidateCategoryCache?.();
 
@@ -540,7 +542,8 @@ router.post('/posts/edit/:id', upload.fields([
       primaryCategory: category,
       newTitle: title,
       previousPost: currentPost,
-      body: req.body
+      body: req.body,
+      newStatus: status
     });
     globalThis.__invalidateCategoryCache?.();
 
@@ -591,7 +594,9 @@ router.get('/posts/preview/:id', async (req, res, next) => {
 // One-Click Publish After Review (Admin)
 router.post('/posts/publish/:id', async (req, res, next) => {
   try {
-    await d1.prepare("UPDATE posts SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(req.params.id).run();
+    const post = await d1.prepare('SELECT id, category, title, status FROM posts WHERE id = ?').bind(req.params.id).first();
+    if (!post) return res.status(404).send('Post not found');
+    await publishPostWithBump(post);
     globalThis.__invalidateCategoryCache?.();
     res.redirect(getAdminUrl(req, '/posts?success=published'));
   } catch (err) {

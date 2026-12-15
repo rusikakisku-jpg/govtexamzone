@@ -29085,7 +29085,8 @@ var require_postCategoryManager = __commonJS({
       primaryCategory,
       newTitle,
       previousPost = null,
-      body = {}
+      body = {},
+      newStatus = null
     }) {
       if (!postId || !primaryCategory) return;
       const nowTs = getUtcTimestamp();
@@ -29133,7 +29134,8 @@ var require_postCategoryManager = __commonJS({
               resolvedTitle = submittedTitle;
             }
           }
-          const shouldBump = !existingRow || categoryChanged || bumpPrimary;
+          const becamePublished = Boolean(previousPost && previousPost.status !== "active" && newStatus === "active");
+          const shouldBump = !existingRow || categoryChanged || bumpPrimary || becamePublished;
           const resolvedBump = shouldBump ? nowTs : existingRow.bumped_at || nowTs;
           await d1.prepare(`
         INSERT INTO post_categories (post_id, category, display_title, bumped_at)
@@ -29229,9 +29231,23 @@ var require_postCategoryManager = __commonJS({
       });
       return visibleMap;
     }
+    async function publishPostWithBump(post) {
+      if (!post || !post.id) return;
+      const nowTs = getUtcTimestamp();
+      await d1.prepare("UPDATE posts SET status = 'active', updated_at = ? WHERE id = ?").bind(nowTs, post.id).run();
+      if (post.category) {
+        await d1.prepare(`
+      INSERT INTO post_categories (post_id, category, display_title, bumped_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(post_id, category) DO UPDATE SET
+        bumped_at = excluded.bumped_at
+    `).bind(post.id, post.category, post.title || "", nowTs).run();
+      }
+    }
     module.exports = {
       getPostCategoryMap,
       syncPostCategoriesOnSave,
+      publishPostWithBump,
       cleanupPostRelations,
       fetchCategoryPosts,
       countCategoryPosts,
@@ -29661,7 +29677,7 @@ var require_webRoutes = __commonJS({
           fetchRelatedCategoryPosts(post.category, post.id, 8),
           d1.prepare("SELECT * FROM authors WHERE id = ?").bind(post.author_id || 1).first(),
           d1.prepare(
-            "SELECT id, title, slug, category, post_date, created_at FROM posts WHERE status = 'active' AND id != ? ORDER BY id DESC LIMIT 5"
+            "SELECT id, title, slug, category, post_date, created_at, updated_at FROM posts WHERE status = 'active' AND id != ? ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 5"
           ).bind(post.id).all(),
           d1.prepare(
             "SELECT id, title, slug, category, post_date, views, created_at FROM posts WHERE status = 'active' ORDER BY views DESC, id DESC LIMIT 5"
@@ -29734,7 +29750,7 @@ var require_webRoutes = __commonJS({
         SELECT * FROM posts 
         WHERE (title LIKE ? OR department LIKE ? OR short_desc LIKE ?)
           AND status = 'active'
-        ORDER BY id DESC LIMIT 50
+        ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 50
       `).bind(searchTerm, searchTerm, searchTerm).all();
         }
         res.render("pages/search", {
@@ -29769,7 +29785,7 @@ var require_webRoutes = __commonJS({
     router.get("/sitemap.xml", async (req, res) => {
       try {
         const posts = await d1.prepare(
-          "SELECT slug, category, updated_at, created_at FROM posts WHERE status = 'active' ORDER BY id DESC LIMIT 5000"
+          "SELECT slug, category, updated_at, created_at FROM posts WHERE status = 'active' ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 5000"
         ).all();
         const host = buildPublicHost(req, res.locals.settings);
         const todayStr = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
@@ -29814,7 +29830,7 @@ var require_webRoutes = __commonJS({
     router.get("/feed", async (req, res) => {
       try {
         const posts = await d1.prepare(
-          "SELECT id, title, slug, short_desc, created_at FROM posts WHERE status = 'active' ORDER BY id DESC LIMIT 50"
+          "SELECT id, title, slug, short_desc, created_at, updated_at FROM posts WHERE status = 'active' ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 50"
         ).all();
         const host = buildPublicHost(req, res.locals.settings);
         const feedTitle = `${res.locals.settings?.site_title || "Govt Exam Zone"} Latest Notifications`;
@@ -75980,6 +75996,7 @@ var require_adminRoutes = __commonJS({
     var {
       getPostCategoryMap,
       syncPostCategoriesOnSave,
+      publishPostWithBump,
       cleanupPostRelations,
       fetchAllCategoryCounts
     } = require_postCategoryManager();
@@ -76177,8 +76194,8 @@ var require_adminRoutes = __commonJS({
           d1.prepare("SELECT COUNT(*) as count FROM posts").first(),
           d1.prepare("SELECT category, COUNT(*) as count FROM posts GROUP BY category").all(),
           d1.prepare(`
-        SELECT id, title, slug, category, department, post_date, views, status, created_at
-        FROM posts ORDER BY id DESC LIMIT 10
+        SELECT id, title, slug, category, department, post_date, views, status, created_at, updated_at
+        FROM posts ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 10
       `).all(),
           d1.prepare("SELECT COUNT(*) as count FROM uploads").first(),
           getDashboardAnalytics()
@@ -76217,7 +76234,7 @@ var require_adminRoutes = __commonJS({
           query += " AND (title LIKE ? OR department LIKE ?)";
           params.push(`%${search}%`, `%${search}%`);
         }
-        query += " ORDER BY id DESC LIMIT 100";
+        query += " ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 100";
         const rawPosts = await d1.prepare(query).bind(...params).all();
         const publicBase = res.locals.publicBase || "";
         const posts = (rawPosts || []).map((p) => ({
@@ -76358,7 +76375,8 @@ var require_adminRoutes = __commonJS({
           primaryCategory: category,
           newTitle: title,
           previousPost: null,
-          body: req.body
+          body: req.body,
+          newStatus: status || "active"
         });
         globalThis.__invalidateCategoryCache?.();
         const redirectFlag = status === "draft" ? "draft" : status === "active" ? "published" : "created";
@@ -76491,7 +76509,8 @@ var require_adminRoutes = __commonJS({
           primaryCategory: category,
           newTitle: title,
           previousPost: currentPost,
-          body: req.body
+          body: req.body,
+          newStatus: status
         });
         globalThis.__invalidateCategoryCache?.();
         const redirectFlag = status === "draft" ? "draft" : status === "active" && currentPost.status !== "active" ? "published" : "updated";
@@ -76535,7 +76554,9 @@ var require_adminRoutes = __commonJS({
     });
     router.post("/posts/publish/:id", async (req, res, next) => {
       try {
-        await d1.prepare("UPDATE posts SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(req.params.id).run();
+        const post = await d1.prepare("SELECT id, category, title, status FROM posts WHERE id = ?").bind(req.params.id).first();
+        if (!post) return res.status(404).send("Post not found");
+        await publishPostWithBump(post);
         globalThis.__invalidateCategoryCache?.();
         res.redirect(getAdminUrl(req, "/posts?success=published"));
       } catch (err) {
@@ -77044,7 +77065,7 @@ var require_authorRoutes = __commonJS({
     } = require_authorAuth();
     var { slugify, CATEGORIES, safeJsonParse, formatDate } = require_helpers();
     var { saveUploadedAsset, mountMultipartUploadRoutes } = require_uploadHelper();
-    var { getPostCategoryMap, syncPostCategoriesOnSave } = require_postCategoryManager();
+    var { getPostCategoryMap, syncPostCategoriesOnSave, publishPostWithBump } = require_postCategoryManager();
     var {
       buildDraftPreviewUrl,
       buildPreviewPostFromBody,
@@ -77168,11 +77189,11 @@ var require_authorRoutes = __commonJS({
           draftPostsRow = await d1.prepare("SELECT COUNT(*) as count FROM posts WHERE status = 'draft'").first();
           viewsRow = await d1.prepare("SELECT SUM(views) as total_views FROM posts").first();
           recentPosts = await d1.prepare(`
-        SELECT p.id, p.title, p.slug, p.category, p.post_date, p.views, p.status, p.created_at, p.author_id,
+        SELECT p.id, p.title, p.slug, p.category, p.post_date, p.views, p.status, p.created_at, p.updated_at, p.author_id,
                COALESCE(a.name, 'Editorial Desk') as author_name
         FROM posts p 
         LEFT JOIN authors a ON p.author_id = a.id
-        ORDER BY p.id DESC LIMIT 10
+        ORDER BY COALESCE(p.updated_at, p.created_at) DESC, p.id DESC LIMIT 10
       `).all();
         } else {
           totalPostsRow = await d1.prepare("SELECT COUNT(*) as count FROM posts WHERE author_id = ?").bind(author.id).first();
@@ -77180,10 +77201,10 @@ var require_authorRoutes = __commonJS({
           draftPostsRow = await d1.prepare("SELECT COUNT(*) as count FROM posts WHERE author_id = ? AND status = 'draft'").bind(author.id).first();
           viewsRow = await d1.prepare("SELECT SUM(views) as total_views FROM posts WHERE author_id = ?").bind(author.id).first();
           recentPosts = await d1.prepare(`
-        SELECT id, title, slug, category, post_date, views, status, created_at, author_id
+        SELECT id, title, slug, category, post_date, views, status, created_at, updated_at, author_id
         FROM posts 
         WHERE author_id = ?
-        ORDER BY id DESC LIMIT 10
+        ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 10
       `).bind(author.id).all();
         }
         res.render("author/dashboard", {
@@ -77236,7 +77257,7 @@ var require_authorRoutes = __commonJS({
           query += isEditor ? " AND (p.title LIKE ? OR p.department LIKE ?)" : " AND (title LIKE ? OR department LIKE ?)";
           params.push(`%${search}%`, `%${search}%`);
         }
-        query += " ORDER BY " + (isEditor ? "p.id" : "id") + " DESC LIMIT 100";
+        query += isEditor ? " ORDER BY COALESCE(p.updated_at, p.created_at) DESC, p.id DESC LIMIT 100" : " ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 100";
         const rawPosts = await d1.prepare(query).bind(...params).all();
         const posts = (rawPosts || []).map((p) => ({
           ...p,
@@ -77376,7 +77397,8 @@ var require_authorRoutes = __commonJS({
           primaryCategory: category,
           newTitle: title,
           previousPost: null,
-          body: req.body
+          body: req.body,
+          newStatus: postStatus
         });
         globalThis.__invalidateCategoryCache?.();
         const redirectFlag = postStatus === "draft" ? "draft" : "published";
@@ -77548,7 +77570,8 @@ var require_authorRoutes = __commonJS({
           primaryCategory: category,
           newTitle: title,
           previousPost: currentPost,
-          body: req.body
+          body: req.body,
+          newStatus: postStatus
         });
         globalThis.__invalidateCategoryCache?.();
         const redirectFlag = postStatus === "draft" ? "draft" : postStatus === "active" && currentPost.status !== "active" ? "published" : "updated";
@@ -77600,7 +77623,7 @@ var require_authorRoutes = __commonJS({
         if (!req.isEditor && post.author_id !== req.author.id) {
           return res.status(403).send("Access Denied: You cannot publish articles belonging to another author.");
         }
-        await d1.prepare("UPDATE posts SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(post.id).run();
+        await publishPostWithBump(post);
         globalThis.__invalidateCategoryCache?.();
         res.redirect("/author-portal/posts?success=published");
       } catch (err) {
@@ -77724,7 +77747,7 @@ var require_apiRoutes = __commonJS({
       SELECT id, title, slug, category, department, post_date, last_date
       FROM posts 
       WHERE (title LIKE ? OR department LIKE ?) AND status = 'active'
-      ORDER BY id DESC LIMIT 10
+      ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 10
     `).bind(term, term).all();
         res.json({
           success: true,
@@ -77747,7 +77770,7 @@ var require_apiRoutes = __commonJS({
           query += " AND category = ?";
           params.push(category);
         }
-        query += " ORDER BY id DESC LIMIT ? OFFSET ?";
+        query += " ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT ? OFFSET ?";
         params.push(limit, offset);
         const posts = await d1.prepare(query).bind(...params).all();
         res.json({
@@ -77847,7 +77870,7 @@ var require_apiRoutes = __commonJS({
         if (!author) {
           return res.status(404).json({ success: false, error: "Author not found" });
         }
-        const posts = await d1.prepare('SELECT id, title, slug, category, department, post_date FROM posts WHERE author_id = ? AND status = "active" ORDER BY id DESC LIMIT 50').bind(author.id).all();
+        const posts = await d1.prepare('SELECT id, title, slug, category, department, post_date FROM posts WHERE author_id = ? AND status = "active" ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 50').bind(author.id).all();
         res.json({ success: true, data: { ...author, posts } });
       } catch (err) {
         res.status(500).json({ success: false, error: err.message });
@@ -78620,7 +78643,7 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( totalPosts ))
     ; __append(")</a>\\n      <a href=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
-    ; __append("/posts/new\\" class=\\"btn btn-primary btn-sm\\">+ Add Post</a>\\n    </div>\\n  </div>\\n\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 50px;\\">ID</th>\\n          <th>Notification Title</th>\\n          <th style=\\"width: 140px;\\">Category</th>\\n          <th style=\\"width: 180px;\\">Post Date</th>\\n          <th style=\\"width: 70px;\\">Views</th>\\n          <th style=\\"width: 90px;\\">Status</th>\\n          <th style=\\"width: 160px; text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append("/posts/new\\" class=\\"btn btn-primary btn-sm\\">+ Add Post</a>\\n    </div>\\n  </div>\\n\\n  <div class=\\"admin-table-responsive\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 50px;\\">ID</th>\\n          <th>Notification Title</th>\\n          <th style=\\"width: 140px;\\">Category</th>\\n          <th style=\\"width: 180px;\\">Post Date</th>\\n          <th style=\\"width: 70px;\\">Views</th>\\n          <th style=\\"width: 90px;\\">Status</th>\\n          <th style=\\"width: 160px; text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (recentPosts && recentPosts.length > 0) { 
     ; __append("\\n          ")
     ;  recentPosts.forEach(post => { 
@@ -78630,15 +78653,9 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( (typeof publicBase !== 'undefined' ? publicBase : '') ))
     ; __append("/post/")
     ; __append(escapeFn( post.slug ))
-    ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: center; gap: 6px;\\">\\n                  <span>")
+    ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: flex-start; gap: 6px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;\\">\\n                  <span style=\\"min-width: 0; overflow-wrap: anywhere;\\">")
     ; __append(escapeFn( post.title ))
-    ; __append("</span>\\n                  <span style=\\"font-size: 11px; color: #94a3b8;\\">\u2197</span>\\n                </a>\\n                ")
-    ;  if (post.department) { 
-    ; __append("\\n                  <div style=\\"font-size: 11.5px; color: #64748b; margin-top: 2px;\\">")
-    ; __append(escapeFn( post.department ))
-    ; __append("</div>\\n                ")
-    ;  } 
-    ; __append("\\n              </td>\\n              <td>\\n                <span style=\\"background: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 12px; font-size: 11.5px; font-weight: 700; text-transform: capitalize; display: inline-block;\\">\\n                  ")
+    ; __append("</span>\\n                  <span style=\\"font-size: 11px; color: #94a3b8; flex-shrink: 0;\\">\u2197</span>\\n                </a>\\n              </td>\\n              <td>\\n                <span style=\\"background: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 12px; font-size: 11.5px; font-weight: 700; text-transform: capitalize; display: inline-block;\\">\\n                  ")
     ; __append(escapeFn( post.category ))
     ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"font-size: 12.5px; color: #64748b;\\">")
     ; __append(escapeFn( post.post_date || post.created_at ))
@@ -78650,15 +78667,15 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( post.status === 'active' ? '#059669' : '#d97706' ))
     ; __append("; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700;\\">\\n                  \u25CF ")
     ; __append(escapeFn( post.status ))
-    ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"text-align: right; white-space: nowrap;\\">\\n                <a href=\\"")
+    ; __append("\\n                </span>\\n              </td>\\n              <td class=\\"admin-actions-cell\\">\\n                <div class=\\"admin-actions-wrap\\">\\n                  <a href=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/edit/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" style=\\"margin-right: 4px;\\">Edit</a>\\n                <form action=\\"")
+    ; __append("\\" class=\\"btn btn-secondary btn-sm\\">Edit</a>\\n                  <form action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/delete/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block;\\" onsubmit=\\"return confirm('Permanently delete this notification?');\\">\\n                  <button type=\\"submit\\" class=\\"btn btn-danger btn-sm\\">Delete</button>\\n                </form>\\n              </td>\\n            </tr>\\n          ")
+    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin: 0;\\" onsubmit=\\"return confirm('Permanently delete this notification?');\\">\\n                    <button type=\\"submit\\" class=\\"btn btn-danger btn-sm\\">Delete</button>\\n                  </form>\\n                </div>\\n              </td>\\n            </tr>\\n          ")
     ;  }) 
     ; __append("\\n        ")
     ;  } else { 
@@ -78895,7 +78912,7 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( totalPosts ))
     ; __append(")</a>\\n      <a href=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
-    ; __append("/posts/new\\" class=\\"btn btn-primary btn-sm\\">+ Add Post</a>\\n    </div>\\n  </div>\\n\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 50px;\\">ID</th>\\n          <th>Notification Title</th>\\n          <th style=\\"width: 140px;\\">Category</th>\\n          <th style=\\"width: 180px;\\">Post Date</th>\\n          <th style=\\"width: 70px;\\">Views</th>\\n          <th style=\\"width: 90px;\\">Status</th>\\n          <th style=\\"width: 160px; text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append("/posts/new\\" class=\\"btn btn-primary btn-sm\\">+ Add Post</a>\\n    </div>\\n  </div>\\n\\n  <div class=\\"admin-table-responsive\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 50px;\\">ID</th>\\n          <th>Notification Title</th>\\n          <th style=\\"width: 140px;\\">Category</th>\\n          <th style=\\"width: 180px;\\">Post Date</th>\\n          <th style=\\"width: 70px;\\">Views</th>\\n          <th style=\\"width: 90px;\\">Status</th>\\n          <th style=\\"width: 160px; text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (recentPosts && recentPosts.length > 0) { 
     ; __append("\\n          ")
     ;  recentPosts.forEach(post => { 
@@ -78905,15 +78922,9 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( (typeof publicBase !== 'undefined' ? publicBase : '') ))
     ; __append("/post/")
     ; __append(escapeFn( post.slug ))
-    ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: center; gap: 6px;\\">\\n                  <span>")
+    ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: flex-start; gap: 6px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;\\">\\n                  <span style=\\"min-width: 0; overflow-wrap: anywhere;\\">")
     ; __append(escapeFn( post.title ))
-    ; __append("</span>\\n                  <span style=\\"font-size: 11px; color: #94a3b8;\\">\u2197</span>\\n                </a>\\n                ")
-    ;  if (post.department) { 
-    ; __append("\\n                  <div style=\\"font-size: 11.5px; color: #64748b; margin-top: 2px;\\">")
-    ; __append(escapeFn( post.department ))
-    ; __append("</div>\\n                ")
-    ;  } 
-    ; __append("\\n              </td>\\n              <td>\\n                <span style=\\"background: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 12px; font-size: 11.5px; font-weight: 700; text-transform: capitalize; display: inline-block;\\">\\n                  ")
+    ; __append("</span>\\n                  <span style=\\"font-size: 11px; color: #94a3b8; flex-shrink: 0;\\">\u2197</span>\\n                </a>\\n              </td>\\n              <td>\\n                <span style=\\"background: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 12px; font-size: 11.5px; font-weight: 700; text-transform: capitalize; display: inline-block;\\">\\n                  ")
     ; __append(escapeFn( post.category ))
     ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"font-size: 12.5px; color: #64748b;\\">")
     ; __append(escapeFn( post.post_date || post.created_at ))
@@ -78925,15 +78936,15 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( post.status === 'active' ? '#059669' : '#d97706' ))
     ; __append("; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700;\\">\\n                  \u25CF ")
     ; __append(escapeFn( post.status ))
-    ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"text-align: right; white-space: nowrap;\\">\\n                <a href=\\"")
+    ; __append("\\n                </span>\\n              </td>\\n              <td class=\\"admin-actions-cell\\">\\n                <div class=\\"admin-actions-wrap\\">\\n                  <a href=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/edit/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" style=\\"margin-right: 4px;\\">Edit</a>\\n                <form action=\\"")
+    ; __append("\\" class=\\"btn btn-secondary btn-sm\\">Edit</a>\\n                  <form action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/delete/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block;\\" onsubmit=\\"return confirm('Permanently delete this notification?');\\">\\n                  <button type=\\"submit\\" class=\\"btn btn-danger btn-sm\\">Delete</button>\\n                </form>\\n              </td>\\n            </tr>\\n          ")
+    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin: 0;\\" onsubmit=\\"return confirm('Permanently delete this notification?');\\">\\n                    <button type=\\"submit\\" class=\\"btn btn-danger btn-sm\\">Delete</button>\\n                  </form>\\n                </div>\\n              </td>\\n            </tr>\\n          ")
     ;  }) 
     ; __append("\\n        ")
     ;  } else { 
@@ -79443,61 +79454,59 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts\\" class=\\"btn btn-secondary btn-sm\\" style=\\"padding: 8px 14px;\\">Reset</a>\\n    ")
     ;  } 
-    ; __append("\\n  </form>\\n\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 50px;\\">ID</th>\\n          <th>Notification Title</th>\\n          <th style=\\"width: 140px;\\">Category</th>\\n          <th>Department</th>\\n          <th style=\\"width: 130px;\\">Last Date</th>\\n          <th style=\\"width: 90px;\\">Status</th>\\n          <th style=\\"width: 170px; text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append("\\n  </form>\\n\\n  <div class=\\"admin-table-responsive\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 54px;\\">ID</th>\\n          <th>Notification Title</th>\\n          <th style=\\"width: 130px;\\">Category</th>\\n          <th style=\\"width: 115px;\\">Last Date</th>\\n          <th style=\\"width: 100px;\\">Status</th>\\n          <th style=\\"width: 190px; text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (posts && posts.length > 0) { 
     ; __append("\\n          ")
     ;  posts.forEach(post => { 
     ; __append("\\n            <tr>\\n              <td style=\\"font-weight: 600; color: #64748b;\\">#")
     ; __append(escapeFn( post.id ))
-    ; __append("</td>\\n              <td>\\n                <a href=\\"")
+    ; __append("</td>\\n              <td style=\\"min-width: 0;\\">\\n                <a href=\\"")
     ; __append(escapeFn( post.status === 'active' ? ((typeof publicBase !== 'undefined' ? publicBase : '') + '/post/' + post.slug) : (post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id)) ))
-    ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: center; gap: 5px;\\">\\n                  <span>")
+    ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: flex-start; gap: 5px; max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word;\\">\\n                  <span style=\\"min-width: 0; overflow-wrap: anywhere;\\">")
     ; __append(escapeFn( post.title ))
-    ; __append("</span>\\n                  <span style=\\"font-size: 11px; color: #94a3b8;\\">\u2197</span>\\n                </a>\\n                ")
+    ; __append("</span>\\n                  <span style=\\"font-size: 11px; color: #94a3b8; flex-shrink: 0;\\">\u2197</span>\\n                </a>\\n                ")
     ;  if (post.is_featured) { 
     ; __append("\\n                  <span style=\\"background: #fef08a; color: #854d0e; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; margin-top: 3px; display: inline-block;\\">\u2605 FEATURED</span>\\n                ")
     ;  } 
     ; __append("\\n              </td>\\n              <td>\\n                <span style=\\"background: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 12px; font-size: 11.5px; font-weight: 700; text-transform: capitalize; display: inline-block;\\">\\n                  ")
     ; __append(escapeFn( post.category ))
-    ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"font-size: 13px; color: #475569;\\">")
-    ; __append(escapeFn( post.department || '-' ))
-    ; __append("</td>\\n              <td style=\\"font-size: 12.5px; color: #c62828; font-weight: 600;\\">")
+    ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"font-size: 12.5px; color: #c62828; font-weight: 600;\\">")
     ; __append(escapeFn( post.last_date || '-' ))
     ; __append("</td>\\n              <td>\\n                <span style=\\"background: ")
     ; __append(escapeFn( post.status === 'active' ? '#ecfdf5' : '#fffbeb' ))
     ; __append("; color: ")
     ; __append(escapeFn( post.status === 'active' ? '#059669' : '#d97706' ))
-    ; __append("; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700;\\">\\n                  \u25CF ")
+    ; __append("; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700; display: inline-block;\\">\\n                  \u25CF ")
     ; __append(escapeFn( post.status === 'active' ? 'Published' : (post.status === 'draft' ? 'Draft' : post.status) ))
-    ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"text-align: right; white-space: nowrap;\\">\\n                ")
+    ; __append("\\n                </span>\\n              </td>\\n              <td class=\\"admin-actions-cell\\">\\n                <div class=\\"admin-actions-wrap\\">\\n                  ")
     ;  if (post.status !== 'active') { 
-    ; __append("\\n                  <a href=\\"")
+    ; __append("\\n                    <a href=\\"")
     ; __append(escapeFn( post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id) ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"margin-right: 3px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;\\">\u{1F441}\uFE0F Preview</a>\\n                  <form action=\\"")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"background: #e0f2fe; color: #0369a1; border-color: #bae6fd;\\">\u{1F441}\uFE0F Preview</a>\\n                    <form action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/publish/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin-right: 3px;\\" onsubmit=\\"return confirm('Publish this post live now?');\\">\\n                    <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"background: #16a34a; border-color: #15803d;\\">\u{1F680} Publish</button>\\n                  </form>\\n                ")
+    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin: 0;\\" onsubmit=\\"return confirm('Publish this post live now?');\\">\\n                      <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"background: #16a34a; border-color: #15803d;\\">\u{1F680} Publish</button>\\n                    </form>\\n                  ")
     ;  } else { 
-    ; __append("\\n                  <a href=\\"")
+    ; __append("\\n                    <a href=\\"")
     ; __append(escapeFn( (typeof publicBase !== 'undefined' ? publicBase : '') ))
     ; __append("/post/")
     ; __append(escapeFn( post.slug ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"margin-right: 3px;\\">View</a>\\n                ")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\">View</a>\\n                  ")
     ;  } 
-    ; __append("\\n                <a href=\\"")
+    ; __append("\\n                  <a href=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/edit/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" style=\\"margin-right: 3px;\\">Edit</a>\\n                <form action=\\"")
+    ; __append("\\" class=\\"btn btn-secondary btn-sm\\">Edit</a>\\n                  <form action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/delete/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block;\\" onsubmit=\\"return confirm('Permanently delete this notification?');\\">\\n                  <button type=\\"submit\\" class=\\"btn btn-danger btn-sm\\">Delete</button>\\n                </form>\\n              </td>\\n            </tr>\\n          ")
+    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin: 0;\\" onsubmit=\\"return confirm('Permanently delete this notification?');\\">\\n                    <button type=\\"submit\\" class=\\"btn btn-danger btn-sm\\">Delete</button>\\n                  </form>\\n                </div>\\n              </td>\\n            </tr>\\n          ")
     ;  }) 
     ; __append("\\n        ")
     ;  } else { 
-    ; __append("\\n          <tr>\\n            <td colspan=\\"7\\" style=\\"text-align: center; padding: 35px; color: #64748b;\\">\\n              No notifications found matching your search criteria.\\n            </td>\\n          </tr>\\n        ")
+    ; __append("\\n          <tr>\\n            <td colspan=\\"6\\" style=\\"text-align: center; padding: 35px; color: #64748b;\\">\\n              No notifications found matching your search criteria.\\n            </td>\\n          </tr>\\n        ")
     ;  } 
     ; __append("\\n      </tbody>\\n    </table>\\n  </div>\\n</div>\\n\\n")
     ; __append( include('../partials/admin-footer') )
@@ -79549,61 +79558,59 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts\\" class=\\"btn btn-secondary btn-sm\\" style=\\"padding: 8px 14px;\\">Reset</a>\\n    ")
     ;  } 
-    ; __append("\\n  </form>\\n\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 50px;\\">ID</th>\\n          <th>Notification Title</th>\\n          <th style=\\"width: 140px;\\">Category</th>\\n          <th>Department</th>\\n          <th style=\\"width: 130px;\\">Last Date</th>\\n          <th style=\\"width: 90px;\\">Status</th>\\n          <th style=\\"width: 170px; text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append("\\n  </form>\\n\\n  <div class=\\"admin-table-responsive\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th style=\\"width: 54px;\\">ID</th>\\n          <th>Notification Title</th>\\n          <th style=\\"width: 130px;\\">Category</th>\\n          <th style=\\"width: 115px;\\">Last Date</th>\\n          <th style=\\"width: 100px;\\">Status</th>\\n          <th style=\\"width: 190px; text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (posts && posts.length > 0) { 
     ; __append("\\n          ")
     ;  posts.forEach(post => { 
     ; __append("\\n            <tr>\\n              <td style=\\"font-weight: 600; color: #64748b;\\">#")
     ; __append(escapeFn( post.id ))
-    ; __append("</td>\\n              <td>\\n                <a href=\\"")
+    ; __append("</td>\\n              <td style=\\"min-width: 0;\\">\\n                <a href=\\"")
     ; __append(escapeFn( post.status === 'active' ? ((typeof publicBase !== 'undefined' ? publicBase : '') + '/post/' + post.slug) : (post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id)) ))
-    ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: center; gap: 5px;\\">\\n                  <span>")
+    ; __append("\\" target=\\"_blank\\" style=\\"font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: flex-start; gap: 5px; max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word;\\">\\n                  <span style=\\"min-width: 0; overflow-wrap: anywhere;\\">")
     ; __append(escapeFn( post.title ))
-    ; __append("</span>\\n                  <span style=\\"font-size: 11px; color: #94a3b8;\\">\u2197</span>\\n                </a>\\n                ")
+    ; __append("</span>\\n                  <span style=\\"font-size: 11px; color: #94a3b8; flex-shrink: 0;\\">\u2197</span>\\n                </a>\\n                ")
     ;  if (post.is_featured) { 
     ; __append("\\n                  <span style=\\"background: #fef08a; color: #854d0e; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; margin-top: 3px; display: inline-block;\\">\u2605 FEATURED</span>\\n                ")
     ;  } 
     ; __append("\\n              </td>\\n              <td>\\n                <span style=\\"background: #e0f2fe; color: #0369a1; padding: 2px 8px; border-radius: 12px; font-size: 11.5px; font-weight: 700; text-transform: capitalize; display: inline-block;\\">\\n                  ")
     ; __append(escapeFn( post.category ))
-    ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"font-size: 13px; color: #475569;\\">")
-    ; __append(escapeFn( post.department || '-' ))
-    ; __append("</td>\\n              <td style=\\"font-size: 12.5px; color: #c62828; font-weight: 600;\\">")
+    ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"font-size: 12.5px; color: #c62828; font-weight: 600;\\">")
     ; __append(escapeFn( post.last_date || '-' ))
     ; __append("</td>\\n              <td>\\n                <span style=\\"background: ")
     ; __append(escapeFn( post.status === 'active' ? '#ecfdf5' : '#fffbeb' ))
     ; __append("; color: ")
     ; __append(escapeFn( post.status === 'active' ? '#059669' : '#d97706' ))
-    ; __append("; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700;\\">\\n                  \u25CF ")
+    ; __append("; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700; display: inline-block;\\">\\n                  \u25CF ")
     ; __append(escapeFn( post.status === 'active' ? 'Published' : (post.status === 'draft' ? 'Draft' : post.status) ))
-    ; __append("\\n                </span>\\n              </td>\\n              <td style=\\"text-align: right; white-space: nowrap;\\">\\n                ")
+    ; __append("\\n                </span>\\n              </td>\\n              <td class=\\"admin-actions-cell\\">\\n                <div class=\\"admin-actions-wrap\\">\\n                  ")
     ;  if (post.status !== 'active') { 
-    ; __append("\\n                  <a href=\\"")
+    ; __append("\\n                    <a href=\\"")
     ; __append(escapeFn( post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id) ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"margin-right: 3px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;\\">\u{1F441}\uFE0F Preview</a>\\n                  <form action=\\"")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"background: #e0f2fe; color: #0369a1; border-color: #bae6fd;\\">\u{1F441}\uFE0F Preview</a>\\n                    <form action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/publish/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin-right: 3px;\\" onsubmit=\\"return confirm('Publish this post live now?');\\">\\n                    <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"background: #16a34a; border-color: #15803d;\\">\u{1F680} Publish</button>\\n                  </form>\\n                ")
+    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin: 0;\\" onsubmit=\\"return confirm('Publish this post live now?');\\">\\n                      <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"background: #16a34a; border-color: #15803d;\\">\u{1F680} Publish</button>\\n                    </form>\\n                  ")
     ;  } else { 
-    ; __append("\\n                  <a href=\\"")
+    ; __append("\\n                    <a href=\\"")
     ; __append(escapeFn( (typeof publicBase !== 'undefined' ? publicBase : '') ))
     ; __append("/post/")
     ; __append(escapeFn( post.slug ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"margin-right: 3px;\\">View</a>\\n                ")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\">View</a>\\n                  ")
     ;  } 
-    ; __append("\\n                <a href=\\"")
+    ; __append("\\n                  <a href=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/edit/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" style=\\"margin-right: 3px;\\">Edit</a>\\n                <form action=\\"")
+    ; __append("\\" class=\\"btn btn-secondary btn-sm\\">Edit</a>\\n                  <form action=\\"")
     ; __append(escapeFn( (typeof adminBase !== 'undefined' ? adminBase : '/admin') ))
     ; __append("/posts/delete/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block;\\" onsubmit=\\"return confirm('Permanently delete this notification?');\\">\\n                  <button type=\\"submit\\" class=\\"btn btn-danger btn-sm\\">Delete</button>\\n                </form>\\n              </td>\\n            </tr>\\n          ")
+    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin: 0;\\" onsubmit=\\"return confirm('Permanently delete this notification?');\\">\\n                    <button type=\\"submit\\" class=\\"btn btn-danger btn-sm\\">Delete</button>\\n                  </form>\\n                </div>\\n              </td>\\n            </tr>\\n          ")
     ;  }) 
     ; __append("\\n        ")
     ;  } else { 
-    ; __append("\\n          <tr>\\n            <td colspan=\\"7\\" style=\\"text-align: center; padding: 35px; color: #64748b;\\">\\n              No notifications found matching your search criteria.\\n            </td>\\n          </tr>\\n        ")
+    ; __append("\\n          <tr>\\n            <td colspan=\\"6\\" style=\\"text-align: center; padding: 35px; color: #64748b;\\">\\n              No notifications found matching your search criteria.\\n            </td>\\n          </tr>\\n        ")
     ;  } 
     ; __append("\\n      </tbody>\\n    </table>\\n  </div>\\n</div>\\n\\n")
     ; __append( include('../partials/admin-footer') )
@@ -80143,21 +80150,15 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( (typeof isEditor !== 'undefined' && isEditor) ? '#059669' : '#2563eb' ))
     ; __append("; border-color: ")
     ; __append(escapeFn( (typeof isEditor !== 'undefined' && isEditor) ? '#047857' : '#1d4ed8' ))
-    ; __append(";\\">+ New Article</a>\\n    </div>\\n  </div>\\n\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th>Title &amp; Department</th>\\n          <th>Category</th>\\n          <th>Status</th>\\n          <th>Views</th>\\n          <th>Published Date</th>\\n          <th style=\\"text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append(";\\">+ New Article</a>\\n    </div>\\n  </div>\\n\\n  <div class=\\"admin-table-responsive\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th>Title</th>\\n          <th>Category</th>\\n          <th>Status</th>\\n          <th>Views</th>\\n          <th>Published Date</th>\\n          <th style=\\"text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (recentPosts && recentPosts.length > 0) { 
     ; __append("\\n          ")
     ;  recentPosts.forEach(post => { 
-    ; __append("\\n            <tr>\\n              <td>\\n                <div style=\\"font-weight: 700; color: #1e293b; font-size: 14px;\\">\\n                  <a href=\\"/author-portal/posts/edit/")
+    ; __append("\\n            <tr>\\n              <td>\\n                <div style=\\"font-weight: 700; color: #1e293b; font-size: 14px; overflow-wrap: anywhere; word-break: break-word;\\">\\n                  <a href=\\"/author-portal/posts/edit/")
     ; __append(escapeFn( post.id ))
     ; __append("\\" style=\\"color: inherit; text-decoration: none;\\">\\n                    ")
     ; __append(escapeFn( post.title ))
-    ; __append("\\n                  </a>\\n                </div>\\n                ")
-    ;  if (post.department) { 
-    ; __append("\\n                  <div style=\\"font-size: 12px; color: #64748b;\\">")
-    ; __append(escapeFn( post.department ))
-    ; __append("</div>\\n                ")
-    ;  } 
-    ; __append("\\n              </td>\\n              <td>\\n                <span class=\\"badge\\" style=\\"background: #eff6ff; color: #1d4ed8; font-weight: 700;\\">\\n                  ")
+    ; __append("\\n                  </a>\\n                </div>\\n              </td>\\n              <td>\\n                <span class=\\"badge\\" style=\\"background: #eff6ff; color: #1d4ed8; font-weight: 700;\\">\\n                  ")
     ; __append(escapeFn( (categories[post.category] && categories[post.category].name) ? categories[post.category].name : post.category ))
     ; __append("\\n                </span>\\n              </td>\\n              <td>\\n                ")
     ;  if (post.status === 'active') { 
@@ -80173,11 +80174,11 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( post.views || 0 ))
     ; __append("</span>\\n              </td>\\n              <td style=\\"font-size: 12.5px; color: #64748b; white-space: nowrap;\\">\\n                ")
     ; __append(escapeFn( post.post_date || formatDate(post.created_at) ))
-    ; __append("\\n              </td>\\n              <td style=\\"text-align: right; white-space: nowrap;\\">\\n                <a href=\\"/post/")
+    ; __append("\\n              </td>\\n              <td class=\\"admin-actions-cell\\">\\n                <div class=\\"admin-actions-wrap\\">\\n                  <a href=\\"/post/")
     ; __append(escapeFn( post.slug ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" title=\\"View live on website\\">\u{1F441}\uFE0F</a>\\n                <a href=\\"/author-portal/posts/edit/")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" title=\\"View live on website\\">\u{1F441}\uFE0F</a>\\n                  <a href=\\"/author-portal/posts/edit/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" title=\\"Edit Article\\">\u270F\uFE0F Edit</a>\\n              </td>\\n            </tr>\\n          ")
+    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" title=\\"Edit Article\\">\u270F\uFE0F Edit</a>\\n                </div>\\n              </td>\\n            </tr>\\n          ")
     ;  }) 
     ; __append("\\n        ")
     ;  } else { 
@@ -80251,21 +80252,15 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( (typeof isEditor !== 'undefined' && isEditor) ? '#059669' : '#2563eb' ))
     ; __append("; border-color: ")
     ; __append(escapeFn( (typeof isEditor !== 'undefined' && isEditor) ? '#047857' : '#1d4ed8' ))
-    ; __append(";\\">+ New Article</a>\\n    </div>\\n  </div>\\n\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th>Title &amp; Department</th>\\n          <th>Category</th>\\n          <th>Status</th>\\n          <th>Views</th>\\n          <th>Published Date</th>\\n          <th style=\\"text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append(";\\">+ New Article</a>\\n    </div>\\n  </div>\\n\\n  <div class=\\"admin-table-responsive\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th>Title</th>\\n          <th>Category</th>\\n          <th>Status</th>\\n          <th>Views</th>\\n          <th>Published Date</th>\\n          <th style=\\"text-align: right;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (recentPosts && recentPosts.length > 0) { 
     ; __append("\\n          ")
     ;  recentPosts.forEach(post => { 
-    ; __append("\\n            <tr>\\n              <td>\\n                <div style=\\"font-weight: 700; color: #1e293b; font-size: 14px;\\">\\n                  <a href=\\"/author-portal/posts/edit/")
+    ; __append("\\n            <tr>\\n              <td>\\n                <div style=\\"font-weight: 700; color: #1e293b; font-size: 14px; overflow-wrap: anywhere; word-break: break-word;\\">\\n                  <a href=\\"/author-portal/posts/edit/")
     ; __append(escapeFn( post.id ))
     ; __append("\\" style=\\"color: inherit; text-decoration: none;\\">\\n                    ")
     ; __append(escapeFn( post.title ))
-    ; __append("\\n                  </a>\\n                </div>\\n                ")
-    ;  if (post.department) { 
-    ; __append("\\n                  <div style=\\"font-size: 12px; color: #64748b;\\">")
-    ; __append(escapeFn( post.department ))
-    ; __append("</div>\\n                ")
-    ;  } 
-    ; __append("\\n              </td>\\n              <td>\\n                <span class=\\"badge\\" style=\\"background: #eff6ff; color: #1d4ed8; font-weight: 700;\\">\\n                  ")
+    ; __append("\\n                  </a>\\n                </div>\\n              </td>\\n              <td>\\n                <span class=\\"badge\\" style=\\"background: #eff6ff; color: #1d4ed8; font-weight: 700;\\">\\n                  ")
     ; __append(escapeFn( (categories[post.category] && categories[post.category].name) ? categories[post.category].name : post.category ))
     ; __append("\\n                </span>\\n              </td>\\n              <td>\\n                ")
     ;  if (post.status === 'active') { 
@@ -80281,11 +80276,11 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( post.views || 0 ))
     ; __append("</span>\\n              </td>\\n              <td style=\\"font-size: 12.5px; color: #64748b; white-space: nowrap;\\">\\n                ")
     ; __append(escapeFn( post.post_date || formatDate(post.created_at) ))
-    ; __append("\\n              </td>\\n              <td style=\\"text-align: right; white-space: nowrap;\\">\\n                <a href=\\"/post/")
+    ; __append("\\n              </td>\\n              <td class=\\"admin-actions-cell\\">\\n                <div class=\\"admin-actions-wrap\\">\\n                  <a href=\\"/post/")
     ; __append(escapeFn( post.slug ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" title=\\"View live on website\\">\u{1F441}\uFE0F</a>\\n                <a href=\\"/author-portal/posts/edit/")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" title=\\"View live on website\\">\u{1F441}\uFE0F</a>\\n                  <a href=\\"/author-portal/posts/edit/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" title=\\"Edit Article\\">\u270F\uFE0F Edit</a>\\n              </td>\\n            </tr>\\n          ")
+    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" title=\\"Edit Article\\">\u270F\uFE0F Edit</a>\\n                </div>\\n              </td>\\n            </tr>\\n          ")
     ;  }) 
     ; __append("\\n        ")
     ;  } else { 
@@ -80625,23 +80620,17 @@ var require_templateEngine = __commonJS({
     ;  if (search || selectedCategory || selectedStatus) { 
     ; __append("\\n      <a href=\\"/author-portal/posts\\" class=\\"btn btn-secondary btn-sm\\" style=\\"display: flex; align-items: center;\\">Clear</a>\\n    ")
     ;  } 
-    ; __append("\\n  </form>\\n\\n  <!-- Table -->\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th>ID</th>\\n          <th>Notification Title &amp; Department</th>\\n          <th>Category</th>\\n          <th>Status</th>\\n          <th>Views</th>\\n          <th>Date</th>\\n          <th style=\\"text-align: right; width: 140px;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append("\\n  </form>\\n\\n  <!-- Table -->\\n  <div class=\\"admin-table-responsive\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th>ID</th>\\n          <th>Notification Title</th>\\n          <th>Category</th>\\n          <th>Status</th>\\n          <th>Views</th>\\n          <th>Date</th>\\n          <th style=\\"text-align: right; width: 170px;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (posts && posts.length > 0) { 
     ; __append("\\n          ")
     ;  posts.forEach(post => { 
     ; __append("\\n            <tr>\\n              <td style=\\"color: #64748b; font-size: 12px; font-weight: 600;\\">#")
     ; __append(escapeFn( post.id ))
-    ; __append("</td>\\n              <td>\\n                <div style=\\"font-weight: 700; color: #1e293b; font-size: 14px;\\">\\n                  <a href=\\"/author-portal/posts/edit/")
+    ; __append("</td>\\n              <td>\\n                <div style=\\"font-weight: 700; color: #1e293b; font-size: 14px; overflow-wrap: anywhere; word-break: break-word;\\">\\n                  <a href=\\"/author-portal/posts/edit/")
     ; __append(escapeFn( post.id ))
     ; __append("\\" style=\\"color: inherit; text-decoration: none;\\">\\n                    ")
     ; __append(escapeFn( post.title ))
-    ; __append("\\n                  </a>\\n                </div>\\n                ")
-    ;  if (post.department) { 
-    ; __append("\\n                  <div style=\\"font-size: 12px; color: #64748b;\\">")
-    ; __append(escapeFn( post.department ))
-    ; __append("</div>\\n                ")
-    ;  } 
-    ; __append("\\n                <div style=\\"font-size: 11px; color: #94a3b8; font-family: monospace;\\">/post/")
+    ; __append("\\n                  </a>\\n                </div>\\n                <div style=\\"font-size: 11px; color: #94a3b8; font-family: monospace; overflow-wrap: anywhere;\\">/post/")
     ; __append(escapeFn( post.slug ))
     ; __append("</div>\\n              </td>\\n              <td>\\n                <span class=\\"badge\\" style=\\"background: #eff6ff; color: #1d4ed8; font-weight: 700;\\">\\n                  ")
     ; __append(escapeFn( (categories[post.category] && categories[post.category].name) ? categories[post.category].name : post.category ))
@@ -80659,21 +80648,21 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( post.views || 0 ))
     ; __append("</span>\\n              </td>\\n              <td style=\\"font-size: 12px; color: #64748b; white-space: nowrap;\\">\\n                ")
     ; __append(escapeFn( post.post_date || formatDate(post.created_at) ))
-    ; __append("\\n              </td>\\n              <td style=\\"text-align: right; white-space: nowrap;\\">\\n                ")
+    ; __append("\\n              </td>\\n              <td class=\\"admin-actions-cell\\">\\n                <div class=\\"admin-actions-wrap\\">\\n                  ")
     ;  if (post.status !== 'active') { 
-    ; __append("\\n                  <a href=\\"")
+    ; __append("\\n                    <a href=\\"")
     ; __append(escapeFn( post.previewUrl || ('/author-portal/posts/preview/' + post.id) ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"background: #e0f2fe; color: #0369a1; border-color: #bae6fd;\\" title=\\"Preview Draft\\">\u{1F441}\uFE0F Preview</a>\\n                  <form action=\\"/author-portal/posts/publish/")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"background: #e0f2fe; color: #0369a1; border-color: #bae6fd;\\" title=\\"Preview Draft\\">\u{1F441}\uFE0F Preview</a>\\n                    <form action=\\"/author-portal/posts/publish/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block;\\" onsubmit=\\"return confirm('Publish this article live now?');\\">\\n                    <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"background: #16a34a; border-color: #15803d;\\" title=\\"Publish Live\\">\u{1F680} Publish</button>\\n                  </form>\\n                ")
+    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin: 0;\\" onsubmit=\\"return confirm('Publish this article live now?');\\">\\n                      <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"background: #16a34a; border-color: #15803d;\\" title=\\"Publish Live\\">\u{1F680} Publish</button>\\n                    </form>\\n                  ")
     ;  } else { 
-    ; __append("\\n                  <a href=\\"/post/")
+    ; __append("\\n                    <a href=\\"/post/")
     ; __append(escapeFn( post.slug ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" title=\\"View Public Post\\">\u{1F441}\uFE0F</a>\\n                ")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" title=\\"View Public Post\\">\u{1F441}\uFE0F</a>\\n                  ")
     ;  } 
-    ; __append("\\n                <a href=\\"/author-portal/posts/edit/")
+    ; __append("\\n                  <a href=\\"/author-portal/posts/edit/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" title=\\"Edit Article\\">\u270F\uFE0F Edit</a>\\n              </td>\\n            </tr>\\n          ")
+    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" title=\\"Edit Article\\">\u270F\uFE0F Edit</a>\\n                </div>\\n              </td>\\n            </tr>\\n          ")
     ;  }) 
     ; __append("\\n        ")
     ;  } else { 
@@ -80731,23 +80720,17 @@ var require_templateEngine = __commonJS({
     ;  if (search || selectedCategory || selectedStatus) { 
     ; __append("\\n      <a href=\\"/author-portal/posts\\" class=\\"btn btn-secondary btn-sm\\" style=\\"display: flex; align-items: center;\\">Clear</a>\\n    ")
     ;  } 
-    ; __append("\\n  </form>\\n\\n  <!-- Table -->\\n  <div style=\\"overflow-x: auto;\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th>ID</th>\\n          <th>Notification Title &amp; Department</th>\\n          <th>Category</th>\\n          <th>Status</th>\\n          <th>Views</th>\\n          <th>Date</th>\\n          <th style=\\"text-align: right; width: 140px;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
+    ; __append("\\n  </form>\\n\\n  <!-- Table -->\\n  <div class=\\"admin-table-responsive\\">\\n    <table class=\\"admin-table\\">\\n      <thead>\\n        <tr>\\n          <th>ID</th>\\n          <th>Notification Title</th>\\n          <th>Category</th>\\n          <th>Status</th>\\n          <th>Views</th>\\n          <th>Date</th>\\n          <th style=\\"text-align: right; width: 170px;\\">Actions</th>\\n        </tr>\\n      </thead>\\n      <tbody>\\n        ")
     ;  if (posts && posts.length > 0) { 
     ; __append("\\n          ")
     ;  posts.forEach(post => { 
     ; __append("\\n            <tr>\\n              <td style=\\"color: #64748b; font-size: 12px; font-weight: 600;\\">#")
     ; __append(escapeFn( post.id ))
-    ; __append("</td>\\n              <td>\\n                <div style=\\"font-weight: 700; color: #1e293b; font-size: 14px;\\">\\n                  <a href=\\"/author-portal/posts/edit/")
+    ; __append("</td>\\n              <td>\\n                <div style=\\"font-weight: 700; color: #1e293b; font-size: 14px; overflow-wrap: anywhere; word-break: break-word;\\">\\n                  <a href=\\"/author-portal/posts/edit/")
     ; __append(escapeFn( post.id ))
     ; __append("\\" style=\\"color: inherit; text-decoration: none;\\">\\n                    ")
     ; __append(escapeFn( post.title ))
-    ; __append("\\n                  </a>\\n                </div>\\n                ")
-    ;  if (post.department) { 
-    ; __append("\\n                  <div style=\\"font-size: 12px; color: #64748b;\\">")
-    ; __append(escapeFn( post.department ))
-    ; __append("</div>\\n                ")
-    ;  } 
-    ; __append("\\n                <div style=\\"font-size: 11px; color: #94a3b8; font-family: monospace;\\">/post/")
+    ; __append("\\n                  </a>\\n                </div>\\n                <div style=\\"font-size: 11px; color: #94a3b8; font-family: monospace; overflow-wrap: anywhere;\\">/post/")
     ; __append(escapeFn( post.slug ))
     ; __append("</div>\\n              </td>\\n              <td>\\n                <span class=\\"badge\\" style=\\"background: #eff6ff; color: #1d4ed8; font-weight: 700;\\">\\n                  ")
     ; __append(escapeFn( (categories[post.category] && categories[post.category].name) ? categories[post.category].name : post.category ))
@@ -80765,21 +80748,21 @@ var require_templateEngine = __commonJS({
     ; __append(escapeFn( post.views || 0 ))
     ; __append("</span>\\n              </td>\\n              <td style=\\"font-size: 12px; color: #64748b; white-space: nowrap;\\">\\n                ")
     ; __append(escapeFn( post.post_date || formatDate(post.created_at) ))
-    ; __append("\\n              </td>\\n              <td style=\\"text-align: right; white-space: nowrap;\\">\\n                ")
+    ; __append("\\n              </td>\\n              <td class=\\"admin-actions-cell\\">\\n                <div class=\\"admin-actions-wrap\\">\\n                  ")
     ;  if (post.status !== 'active') { 
-    ; __append("\\n                  <a href=\\"")
+    ; __append("\\n                    <a href=\\"")
     ; __append(escapeFn( post.previewUrl || ('/author-portal/posts/preview/' + post.id) ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"background: #e0f2fe; color: #0369a1; border-color: #bae6fd;\\" title=\\"Preview Draft\\">\u{1F441}\uFE0F Preview</a>\\n                  <form action=\\"/author-portal/posts/publish/")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" style=\\"background: #e0f2fe; color: #0369a1; border-color: #bae6fd;\\" title=\\"Preview Draft\\">\u{1F441}\uFE0F Preview</a>\\n                    <form action=\\"/author-portal/posts/publish/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block;\\" onsubmit=\\"return confirm('Publish this article live now?');\\">\\n                    <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"background: #16a34a; border-color: #15803d;\\" title=\\"Publish Live\\">\u{1F680} Publish</button>\\n                  </form>\\n                ")
+    ; __append("\\" method=\\"POST\\" style=\\"display: inline-block; margin: 0;\\" onsubmit=\\"return confirm('Publish this article live now?');\\">\\n                      <button type=\\"submit\\" class=\\"btn btn-primary btn-sm\\" style=\\"background: #16a34a; border-color: #15803d;\\" title=\\"Publish Live\\">\u{1F680} Publish</button>\\n                    </form>\\n                  ")
     ;  } else { 
-    ; __append("\\n                  <a href=\\"/post/")
+    ; __append("\\n                    <a href=\\"/post/")
     ; __append(escapeFn( post.slug ))
-    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" title=\\"View Public Post\\">\u{1F441}\uFE0F</a>\\n                ")
+    ; __append("\\" target=\\"_blank\\" class=\\"btn btn-secondary btn-sm\\" title=\\"View Public Post\\">\u{1F441}\uFE0F</a>\\n                  ")
     ;  } 
-    ; __append("\\n                <a href=\\"/author-portal/posts/edit/")
+    ; __append("\\n                  <a href=\\"/author-portal/posts/edit/")
     ; __append(escapeFn( post.id ))
-    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" title=\\"Edit Article\\">\u270F\uFE0F Edit</a>\\n              </td>\\n            </tr>\\n          ")
+    ; __append("\\" class=\\"btn btn-secondary btn-sm\\" title=\\"Edit Article\\">\u270F\uFE0F Edit</a>\\n                </div>\\n              </td>\\n            </tr>\\n          ")
     ;  }) 
     ; __append("\\n        ")
     ;  } else { 

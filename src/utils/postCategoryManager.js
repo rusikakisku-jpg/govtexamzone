@@ -60,7 +60,8 @@ async function syncPostCategoriesOnSave({
   primaryCategory,
   newTitle,
   previousPost = null,
-  body = {}
+  body = {},
+  newStatus = null
 }) {
   if (!postId || !primaryCategory) return;
 
@@ -125,7 +126,8 @@ async function syncPostCategoriesOnSave({
         }
       }
 
-      const shouldBump = !existingRow || categoryChanged || bumpPrimary;
+      const becamePublished = Boolean(previousPost && previousPost.status !== 'active' && newStatus === 'active');
+      const shouldBump = !existingRow || categoryChanged || bumpPrimary || becamePublished;
       const resolvedBump = shouldBump ? nowTs : (existingRow.bumped_at || nowTs);
 
       await d1.prepare(`
@@ -250,9 +252,30 @@ function getVisibleCategoriesMap(settings = {}, categoryCounts = []) {
   return visibleMap;
 }
 
+/**
+ * Activate a post and bump its primary category timestamp so drafts published later appear first.
+ */
+async function publishPostWithBump(post) {
+  if (!post || !post.id) return;
+  const nowTs = getUtcTimestamp();
+  await d1.prepare("UPDATE posts SET status = 'active', updated_at = ? WHERE id = ?")
+    .bind(nowTs, post.id)
+    .run();
+
+  if (post.category) {
+    await d1.prepare(`
+      INSERT INTO post_categories (post_id, category, display_title, bumped_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(post_id, category) DO UPDATE SET
+        bumped_at = excluded.bumped_at
+    `).bind(post.id, post.category, post.title || '', nowTs).run();
+  }
+}
+
 module.exports = {
   getPostCategoryMap,
   syncPostCategoriesOnSave,
+  publishPostWithBump,
   cleanupPostRelations,
   fetchCategoryPosts,
   countCategoryPosts,

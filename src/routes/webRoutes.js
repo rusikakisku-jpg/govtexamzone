@@ -290,7 +290,7 @@ router.get('/post/:slug', async (req, res, next) => {
       fetchRelatedCategoryPosts(post.category, post.id, 8),
       d1.prepare('SELECT * FROM authors WHERE id = ?').bind(post.author_id || 1).first(),
       d1.prepare(
-        "SELECT id, title, slug, category, post_date, created_at FROM posts WHERE status = 'active' AND id != ? ORDER BY id DESC LIMIT 5"
+        "SELECT id, title, slug, category, post_date, created_at, updated_at FROM posts WHERE status = 'active' AND id != ? ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 5"
       ).bind(post.id).all(),
       d1.prepare(
         "SELECT id, title, slug, category, post_date, views, created_at FROM posts WHERE status = 'active' ORDER BY views DESC, id DESC LIMIT 5"
@@ -374,7 +374,7 @@ router.get('/search', async (req, res, next) => {
         SELECT * FROM posts 
         WHERE (title LIKE ? OR department LIKE ? OR short_desc LIKE ?)
           AND status = 'active'
-        ORDER BY id DESC LIMIT 50
+        ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 50
       `).bind(searchTerm, searchTerm, searchTerm).all();
     }
 
@@ -418,7 +418,7 @@ router.get('/tools/image-resizer', (req, res) => {
 router.get('/sitemap.xml', async (req, res) => {
   try {
     const posts = await d1.prepare(
-      "SELECT slug, category, updated_at, created_at FROM posts WHERE status = 'active' ORDER BY id DESC LIMIT 5000"
+      "SELECT slug, category, updated_at, created_at FROM posts WHERE status = 'active' ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 5000"
     ).all();
 
     const host = buildPublicHost(req, res.locals.settings);
@@ -465,7 +465,7 @@ router.get('/sitemap.xml', async (req, res) => {
 router.get('/feed', async (req, res) => {
   try {
     const posts = await d1.prepare(
-      "SELECT id, title, slug, short_desc, created_at FROM posts WHERE status = 'active' ORDER BY id DESC LIMIT 50"
+      "SELECT id, title, slug, short_desc, created_at, updated_at FROM posts WHERE status = 'active' ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 50"
     ).all();
 
     const host = buildPublicHost(req, res.locals.settings);

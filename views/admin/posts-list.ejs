@@ -57,17 +57,16 @@
     <% } %>
   </form>
 
-  <div style="overflow-x: auto;">
+  <div class="admin-table-responsive">
     <table class="admin-table">
       <thead>
         <tr>
-          <th style="width: 50px;">ID</th>
+          <th style="width: 54px;">ID</th>
           <th>Notification Title</th>
-          <th style="width: 140px;">Category</th>
-          <th>Department</th>
-          <th style="width: 130px;">Last Date</th>
-          <th style="width: 90px;">Status</th>
-          <th style="width: 170px; text-align: right;">Actions</th>
+          <th style="width: 130px;">Category</th>
+          <th style="width: 115px;">Last Date</th>
+          <th style="width: 100px;">Status</th>
+          <th style="width: 190px; text-align: right;">Actions</th>
         </tr>
       </thead>
       <tbody>
@@ -75,10 +74,10 @@
           <% posts.forEach(post => { %>
             <tr>
               <td style="font-weight: 600; color: #64748b;">#<%= post.id %></td>
-              <td>
-                <a href="<%= post.status === 'active' ? ((typeof publicBase !== 'undefined' ? publicBase : '') + '/post/' + post.slug) : (post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id)) %>" target="_blank" style="font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: center; gap: 5px;">
-                  <span><%= post.title %></span>
-                  <span style="font-size: 11px; color: #94a3b8;">↗</span>
+              <td style="min-width: 0;">
+                <a href="<%= post.status === 'active' ? ((typeof publicBase !== 'undefined' ? publicBase : '') + '/post/' + post.slug) : (post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id)) %>" target="_blank" style="font-weight: 600; color: #0f172a; text-decoration: none; display: flex; align-items: flex-start; gap: 5px; max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word;">
+                  <span style="min-width: 0; overflow-wrap: anywhere;"><%= post.title %></span>
+                  <span style="font-size: 11px; color: #94a3b8; flex-shrink: 0;">↗</span>
                 </a>
                 <% if (post.is_featured) { %>
                   <span style="background: #fef08a; color: #854d0e; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; margin-top: 3px; display: inline-block;">★ FEATURED</span>
@@ -89,32 +88,33 @@
                   <%= post.category %>
                 </span>
               </td>
-              <td style="font-size: 13px; color: #475569;"><%= post.department || '-' %></td>
               <td style="font-size: 12.5px; color: #c62828; font-weight: 600;"><%= post.last_date || '-' %></td>
               <td>
-                <span style="background: <%= post.status === 'active' ? '#ecfdf5' : '#fffbeb' %>; color: <%= post.status === 'active' ? '#059669' : '#d97706' %>; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700;">
+                <span style="background: <%= post.status === 'active' ? '#ecfdf5' : '#fffbeb' %>; color: <%= post.status === 'active' ? '#059669' : '#d97706' %>; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 700; display: inline-block;">
                   ● <%= post.status === 'active' ? 'Published' : (post.status === 'draft' ? 'Draft' : post.status) %>
                 </span>
               </td>
-              <td style="text-align: right; white-space: nowrap;">
-                <% if (post.status !== 'active') { %>
-                  <a href="<%= post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id) %>" target="_blank" class="btn btn-secondary btn-sm" style="margin-right: 3px; background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">👁️ Preview</a>
-                  <form action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/publish/<%= post.id %>" method="POST" style="display: inline-block; margin-right: 3px;" onsubmit="return confirm('Publish this post live now?');">
-                    <button type="submit" class="btn btn-primary btn-sm" style="background: #16a34a; border-color: #15803d;">🚀 Publish</button>
+              <td class="admin-actions-cell">
+                <div class="admin-actions-wrap">
+                  <% if (post.status !== 'active') { %>
+                    <a href="<%= post.previewUrl || ((typeof adminBase !== 'undefined' ? adminBase : '/admin') + '/posts/preview/' + post.id) %>" target="_blank" class="btn btn-secondary btn-sm" style="background: #e0f2fe; color: #0369a1; border-color: #bae6fd;">👁️ Preview</a>
+                    <form action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/publish/<%= post.id %>" method="POST" style="display: inline-block; margin: 0;" onsubmit="return confirm('Publish this post live now?');">
+                      <button type="submit" class="btn btn-primary btn-sm" style="background: #16a34a; border-color: #15803d;">🚀 Publish</button>
+                    </form>
+                  <% } else { %>
+                    <a href="<%= (typeof publicBase !== 'undefined' ? publicBase : '') %>/post/<%= post.slug %>" target="_blank" class="btn btn-secondary btn-sm">View</a>
+                  <% } %>
+                  <a href="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/edit/<%= post.id %>" class="btn btn-secondary btn-sm">Edit</a>
+                  <form action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/delete/<%= post.id %>" method="POST" style="display: inline-block; margin: 0;" onsubmit="return confirm('Permanently delete this notification?');">
+                    <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                   </form>
-                <% } else { %>
-                  <a href="<%= (typeof publicBase !== 'undefined' ? publicBase : '') %>/post/<%= post.slug %>" target="_blank" class="btn btn-secondary btn-sm" style="margin-right: 3px;">View</a>
-                <% } %>
-                <a href="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/edit/<%= post.id %>" class="btn btn-secondary btn-sm" style="margin-right: 3px;">Edit</a>
-                <form action="<%= (typeof adminBase !== 'undefined' ? adminBase : '/admin') %>/posts/delete/<%= post.id %>" method="POST" style="display: inline-block;" onsubmit="return confirm('Permanently delete this notification?');">
-                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                </form>
+                </div>
               </td>
             </tr>
           <% }) %>
         <% } else { %>
           <tr>
-            <td colspan="7" style="text-align: center; padding: 35px; color: #64748b;">
+            <td colspan="6" style="text-align: center; padding: 35px; color: #64748b;">
               No notifications found matching your search criteria.
             </td>
           </tr>

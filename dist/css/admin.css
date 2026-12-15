@@ -658,16 +658,51 @@ body.admin-body {
 /* Tables */
 .admin-table {
   width: 100%;
+  max-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
 }
 
 .admin-table th, 
 .admin-table td {
-  padding: 12px 16px;
+  padding: 12px 14px;
   text-align: left;
   border-bottom: 1px solid var(--admin-card-border);
   font-size: 13.5px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.admin-actions-cell {
+  text-align: right;
+  white-space: normal !important;
+}
+
+.admin-actions-wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: flex-end;
+  align-items: center;
+  max-width: 100%;
+}
+
+.admin-filter-form > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.admin-table-responsive {
+  width: 100%;
+  max-width: 100%;
+}
+
+@media screen and (max-width: 1220px) and (min-width: 993px) {
+  .admin-table th,
+  .admin-table td {
+    padding: 10px 8px;
+    font-size: 13px;
+  }
 }
 
 .admin-table th {
@@ -1085,7 +1120,7 @@ body.admin-body {
   }
 }
 
-@media screen and (max-width: 768px) {
+@media screen and (max-width: 992px) {
   /* Stack Dynamic Post Form Builders into Zero-Scroll Mobile Cards */
   .dynamic-row {
     min-width: 0 !important;
@@ -1133,7 +1168,11 @@ body.admin-body {
     padding: 8px 12px !important;
   }
 
-  /* Transform Admin Tables into Zero-Scroll Mobile App Cards */
+  /* Transform Admin Tables into Zero-Scroll Mobile/Tablet App Cards */
+  .admin-table-responsive {
+    overflow-x: visible !important;
+  }
+
   .admin-table:not(.d1-sql-table) {
     display: block;
     width: 100%;
@@ -1179,6 +1218,11 @@ body.admin-body {
     gap: 6px;
     justify-content: flex-end;
     align-items: center;
+  }
+
+  .admin-table:not(.d1-sql-table) td.admin-actions-cell .admin-actions-wrap {
+    width: 100%;
+    justify-content: flex-end;
   }
 
   .admin-table:not(.d1-sql-table) td[colspan] {
