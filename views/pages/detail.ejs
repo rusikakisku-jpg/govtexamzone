@@ -242,26 +242,6 @@
 
       <!-- Right Sidebar (320px) -->
       <aside class="gez-blog-sidebar">
-        <!-- Search Widget -->
-        <div class="gez-widget">
-          <h3 class="gez-widget-title">Search</h3>
-          <form action="/search" method="GET" class="gez-sidebar-search-form">
-            <input
-              type="search"
-              name="q"
-              class="gez-sidebar-search-input"
-              placeholder="Search jobs, admit card, results..."
-              required
-            >
-            <button type="submit" class="gez-sidebar-search-btn" aria-label="Submit Search">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="8"/>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-              </svg>
-            </button>
-          </form>
-        </div>
-
         <!-- Recent Posts Widget -->
         <% if (typeof recentPosts !== 'undefined' && recentPosts && recentPosts.length > 0) { %>
         <div class="gez-widget">
