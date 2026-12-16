@@ -81804,66 +81804,34 @@ var require_templateEngine = __commonJS({
     ? (post.thumbnail.trim().startsWith('http') ? post.thumbnail.trim() : detailDomain + post.thumbnail.trim())
     : detailDomain + '/images/gez-logo.svg';
 
-  let validDate = new Date(new Date().getFullYear() + 1, 11, 31, 23, 59, 59).toISOString();
-  if (post.last_date) {
-    try {
-      const parsed = new Date(post.last_date);
-      if (!isNaN(parsed.getTime())) {
-        validDate = parsed.toISOString();
-      }
-    } catch (e) {}
-  }
+  const detailAuthorName = (typeof author !== 'undefined' && author && author.name) ? author.name : 'Mangal';
+  const detailAuthorUrl = (typeof author !== 'undefined' && author && author.slug)
+    ? (detailDomain + '/author/' + author.slug)
+    : (detailDomain + '/authors');
 
-  const primarySchema = (post.category === 'latest-jobs')
-    ? {
-        "@context": "https://schema.org",
-        "@type": "JobPosting",
-        "title": detailCleanTitle,
-        "description": detailCleanDesc,
-        "datePosted": detailDatePosted,
-        "validThrough": validDate,
-        "url": detailPostUrl,
-        "hiringOrganization": {
-          "@type": "Organization",
-          "name": post.department || 'Government Recruitment Board',
-          "sameAs": post.official_website_url || detailDomain
-        },
-        "author": {
-          "@type": "Organization",
-          "name": detailSiteTitle,
-          "url": detailDomain
-        },
-        "jobLocation": {
-          "@type": "Place",
-          "address": {
-            "@type": "PostalAddress",
-            "addressCountry": "IN"
-          }
-        },
-        "employmentType": "FULL_TIME"
-      }
-    : {
-        "@context": "https://schema.org",
-        "@type": "NewsArticle",
-        "headline": detailCleanTitle.slice(0, 110),
-        "description": detailCleanDesc,
-        "image": [detailPostImage],
-        "datePublished": detailDatePosted,
-        "dateModified": detailDateModified,
-        "author": {
-          "@type": "Person",
-          "name": (typeof author !== 'undefined' && author && author.name) ? author.name : 'Mangal'
-        },
-        "publisher": {
-          "@type": "Organization",
-          "name": detailSiteTitle,
-          "url": detailDomain
-        },
-        "mainEntityOfPage": {
-          "@type": "WebPage",
-          "@id": detailPostUrl
-        }
-      };
+  const primarySchema = {
+    "@context": "https://schema.org",
+    "@type": "NewsArticle",
+    "headline": detailCleanTitle.slice(0, 110),
+    "description": detailCleanDesc,
+    "image": [detailPostImage],
+    "datePublished": detailDatePosted,
+    "dateModified": detailDateModified,
+    "author": {
+      "@type": "Person",
+      "name": detailAuthorName,
+      "url": detailAuthorUrl
+    },
+    "publisher": {
+      "@type": "Organization",
+      "name": detailSiteTitle,
+      "url": detailDomain
+    },
+    "mainEntityOfPage": {
+      "@type": "WebPage",
+      "@id": detailPostUrl
+    }
+  };
 
   const breadcrumbSchema = {
     "@context": "https://schema.org",
@@ -82078,66 +82046,34 @@ var require_templateEngine = __commonJS({
     ? (post.thumbnail.trim().startsWith('http') ? post.thumbnail.trim() : detailDomain + post.thumbnail.trim())
     : detailDomain + '/images/gez-logo.svg';
 
-  let validDate = new Date(new Date().getFullYear() + 1, 11, 31, 23, 59, 59).toISOString();
-  if (post.last_date) {
-    try {
-      const parsed = new Date(post.last_date);
-      if (!isNaN(parsed.getTime())) {
-        validDate = parsed.toISOString();
-      }
-    } catch (e) {}
-  }
+  const detailAuthorName = (typeof author !== 'undefined' && author && author.name) ? author.name : 'Mangal';
+  const detailAuthorUrl = (typeof author !== 'undefined' && author && author.slug)
+    ? (detailDomain + '/author/' + author.slug)
+    : (detailDomain + '/authors');
 
-  const primarySchema = (post.category === 'latest-jobs')
-    ? {
-        "@context": "https://schema.org",
-        "@type": "JobPosting",
-        "title": detailCleanTitle,
-        "description": detailCleanDesc,
-        "datePosted": detailDatePosted,
-        "validThrough": validDate,
-        "url": detailPostUrl,
-        "hiringOrganization": {
-          "@type": "Organization",
-          "name": post.department || 'Government Recruitment Board',
-          "sameAs": post.official_website_url || detailDomain
-        },
-        "author": {
-          "@type": "Organization",
-          "name": detailSiteTitle,
-          "url": detailDomain
-        },
-        "jobLocation": {
-          "@type": "Place",
-          "address": {
-            "@type": "PostalAddress",
-            "addressCountry": "IN"
-          }
-        },
-        "employmentType": "FULL_TIME"
-      }
-    : {
-        "@context": "https://schema.org",
-        "@type": "NewsArticle",
-        "headline": detailCleanTitle.slice(0, 110),
-        "description": detailCleanDesc,
-        "image": [detailPostImage],
-        "datePublished": detailDatePosted,
-        "dateModified": detailDateModified,
-        "author": {
-          "@type": "Person",
-          "name": (typeof author !== 'undefined' && author && author.name) ? author.name : 'Mangal'
-        },
-        "publisher": {
-          "@type": "Organization",
-          "name": detailSiteTitle,
-          "url": detailDomain
-        },
-        "mainEntityOfPage": {
-          "@type": "WebPage",
-          "@id": detailPostUrl
-        }
-      };
+  const primarySchema = {
+    "@context": "https://schema.org",
+    "@type": "NewsArticle",
+    "headline": detailCleanTitle.slice(0, 110),
+    "description": detailCleanDesc,
+    "image": [detailPostImage],
+    "datePublished": detailDatePosted,
+    "dateModified": detailDateModified,
+    "author": {
+      "@type": "Person",
+      "name": detailAuthorName,
+      "url": detailAuthorUrl
+    },
+    "publisher": {
+      "@type": "Organization",
+      "name": detailSiteTitle,
+      "url": detailDomain
+    },
+    "mainEntityOfPage": {
+      "@type": "WebPage",
+      "@id": detailPostUrl
+    }
+  };
 
   const breadcrumbSchema = {
     "@context": "https://schema.org",
